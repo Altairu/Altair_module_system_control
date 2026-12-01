@@ -529,7 +529,8 @@ impl EthCanBridge {
                                 } else {
                                     "can1".to_string()
                                 },
-                                id: item.can_id,
+                                id: item.can_id as u32,
+                                is_extended: false,
                                 dlc: item.dlc,
                                 data: item.raw_data,
                             });
@@ -639,7 +640,8 @@ impl EthCanBridge {
                     let _ = rx_tx.send(CanFrameEvent {
                         direction: "RX".to_string(),
                         channel: "can1".to_string(),
-                        id: can1_id,
+                        id: can1_id as u32,
+                        is_extended: false,
                         dlc: 8,
                         data: current_data.to_vec(),
                     });
@@ -665,7 +667,8 @@ impl EthCanBridge {
                     let _ = rx_tx.send(CanFrameEvent {
                         direction: "RX".to_string(),
                         channel: "can2".to_string(),
-                        id: can2_id,
+                        id: can2_id as u32,
+                        is_extended: false,
                         dlc: 8,
                         data: current_data.to_vec(),
                     });

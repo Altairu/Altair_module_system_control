@@ -198,7 +198,7 @@ pub struct AppState {
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub can_log_tx: broadcast::Sender<WsEvent>,
     pub rx_tx: broadcast::Sender<CanFrameEvent>,
-    pub latest_can_rx: Arc<Mutex<HashMap<u16, CanFrameEvent>>>,
+    pub latest_can_rx: Arc<Mutex<HashMap<u32, CanFrameEvent>>>,
     pub send_can_fn: Arc<dyn Fn(u16, &[u8], &str, bool) + Send + Sync>,
 }
 
@@ -272,13 +272,19 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
 
     let module_manager =
         ModuleManager::new(config_path.clone(), send_can_fn.clone(), ws_tx.clone());
+    {
+        let usb_for_ext = usb_bridge.clone();
+        module_manager.set_ext_can_sender(Arc::new(move |ext_id: u32, data: &[u8]| {
+            usb_for_ext.send_extended_frame(ext_id, data);
+        }));
+    }
     let behavior_runner = BehaviorRunner::new(
         project_root.clone(),
         config_path.clone(),
         port,
         ws_tx.clone(),
     );
-    let latest_can_rx: Arc<Mutex<HashMap<u16, CanFrameEvent>>> =
+    let latest_can_rx: Arc<Mutex<HashMap<u32, CanFrameEvent>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
     // CAN RX/TX イベント購読タスク (ModuleManager への通知 + 最新RXキャッシュ + WebUI CANログ配信)
@@ -1299,7 +1305,9 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
         let mut last_mdd_feedback_sent = tokio::time::Instant::now();
         let mut last_robomas_feedback_sent: std::collections::HashMap<String, tokio::time::Instant> =
             std::collections::HashMap::new();
-        let mut last_can_rx_sent: std::collections::HashMap<u16, tokio::time::Instant> =
+        let mut last_vesc_feedback_sent: std::collections::HashMap<String, tokio::time::Instant> =
+            std::collections::HashMap::new();
+        let mut last_can_rx_sent: std::collections::HashMap<u32, tokio::time::Instant> =
             std::collections::HashMap::new();
 
         if is_behavior {
@@ -1331,7 +1339,7 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                         }
                         let is_subscribed = subscribed_for_send
                             .lock()
-                            .map(|s| s.contains(&frame.id))
+                            .map(|s| s.contains(&(frame.id as u16)))
                             .unwrap_or(false);
                         if !is_subscribed {
                             continue;
@@ -1345,6 +1353,7 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                         last_can_rx_sent.insert(frame.id, now);
                         WsEvent::CanRxFrame {
                             id: frame.id,
+                            is_extended: frame.is_extended,
                             data: frame.data,
                             channel: frame.channel,
                         }
@@ -1368,6 +1377,15 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                             }
                         }
                         last_robomas_feedback_sent.insert(name.clone(), now);
+                    }
+                    WsEvent::VescFeedback { name, .. } => {
+                        let now = tokio::time::Instant::now();
+                        if let Some(prev) = last_vesc_feedback_sent.get(name) {
+                            if now.duration_since(*prev) < Duration::from_millis(20) {
+                                continue;
+                            }
+                        }
+                        last_vesc_feedback_sent.insert(name.clone(), now);
                     }
                     _ => {}
                 }
@@ -1444,9 +1462,10 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                                 set.insert(can_id);
                             }
                             if let Ok(map) = latest_can_rx.lock() {
-                                if let Some(frame) = map.get(&can_id) {
+                                if let Some(frame) = map.get(&(can_id as u32)) {
                                     let _ = direct_tx.try_send(WsEvent::CanRxFrame {
                                         id: frame.id,
+                                        is_extended: frame.is_extended,
                                         data: frame.data.clone(),
                                         channel: frame.channel.clone(),
                                     });
@@ -1487,6 +1506,16 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                     "robomas_reset_zero" => {
                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
                         mm.reset_robomas_zero(name);
+                    }
+                    "vesc_cmd" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let target = val.get("target").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let mode = val.get("mode").and_then(|v| v.as_str());
+                        mm.set_vesc_command(name, target, mode);
+                    }
+                    "vesc_reset_zero" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        mm.reset_vesc_zero(name);
                     }
                     "gamepad_input" | "gamepad_state" => {
                         let buttons: Vec<bool> = val

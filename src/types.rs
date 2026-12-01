@@ -75,6 +75,98 @@ pub struct RobomasParam {
     pub direction: i32,
 }
 
+/// VESC モーター1台分の設定パラメータ
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VescParam {
+    /// モーター型番 ("m2006", "m3508", "direct", "custom")
+    #[serde(default = "default_vesc_model")]
+    pub motor_model: String,
+    /// 極対数 (14極 = 7)
+    #[serde(default = "default_vesc_pole_pairs")]
+    pub pole_pairs: u32,
+    /// 減速比 (M2006: 36.0, M3508: 19.203, 直結: 1.0)
+    #[serde(default = "default_vesc_gear_ratio")]
+    pub gear_ratio: f64,
+    /// 制御モード ("duty", "current", "rpm", "speed_pid", "position_pid", "brake")
+    #[serde(default = "default_vesc_mode")]
+    pub control_mode: String,
+    /// 速度PIDゲイン (出力軸RPM誤差 -> Duty)
+    #[serde(default = "default_vesc_vel_kp")]
+    pub vel_kp: f64,
+    #[serde(default)]
+    pub vel_ki: f64,
+    #[serde(default)]
+    pub vel_kd: f64,
+    /// 位置PIDゲイン (出力軸角度誤差[deg] -> 目標出力軸速度[rpm])
+    #[serde(default = "default_vesc_pos_kp")]
+    pub pos_kp: f64,
+    #[serde(default)]
+    pub pos_ki: f64,
+    #[serde(default)]
+    pub pos_kd: f64,
+    /// 位置PID時の出力軸最大速度制限 [rpm]
+    #[serde(default = "default_vesc_max_speed")]
+    pub max_speed_rpm: f64,
+    /// 最大Duty制限 (0.0〜0.95)
+    #[serde(default = "default_vesc_max_duty")]
+    pub max_duty: f64,
+    /// 最大電流制限 [A]
+    #[serde(default = "default_vesc_max_current")]
+    pub max_current: f64,
+    /// 回転方向 (1 または -1)
+    #[serde(default = "default_direction")]
+    pub direction: i32,
+}
+
+fn default_vesc_model() -> String {
+    "m2006".to_string()
+}
+fn default_vesc_pole_pairs() -> u32 {
+    7
+}
+fn default_vesc_gear_ratio() -> f64 {
+    36.0
+}
+fn default_vesc_mode() -> String {
+    "duty".to_string()
+}
+fn default_vesc_vel_kp() -> f64 {
+    0.002
+}
+fn default_vesc_pos_kp() -> f64 {
+    2.0
+}
+fn default_vesc_max_speed() -> f64 {
+    100.0
+}
+fn default_vesc_max_duty() -> f64 {
+    0.5
+}
+fn default_vesc_max_current() -> f64 {
+    10.0
+}
+
+impl Default for VescParam {
+    fn default() -> Self {
+        Self {
+            motor_model: default_vesc_model(),
+            pole_pairs: default_vesc_pole_pairs(),
+            gear_ratio: default_vesc_gear_ratio(),
+            control_mode: default_vesc_mode(),
+            vel_kp: default_vesc_vel_kp(),
+            vel_ki: 0.0,
+            vel_kd: 0.0,
+            pos_kp: default_vesc_pos_kp(),
+            pos_ki: 0.0,
+            pos_kd: 0.0,
+            max_speed_rpm: default_vesc_max_speed(),
+            max_duty: default_vesc_max_duty(),
+            max_current: default_vesc_max_current(),
+            direction: 1,
+        }
+    }
+}
+
 fn default_robomas_model() -> String {
     "m3508".to_string()
 }
@@ -127,6 +219,8 @@ pub struct ModuleConfig {
     pub parameters: Option<HashMap<String, MotorParam>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robomas: Option<RobomasParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vesc: Option<VescParam>,
 }
 
 fn default_control_rate_hz() -> u32 {
@@ -214,6 +308,27 @@ pub struct RobomasFeedbackData {
     pub control_mode: String,
 }
 
+/// VESC モーター テレメトリ・フィードバックデータ
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VescFeedbackData {
+    pub erpm: i32,
+    pub motor_rpm: f64,
+    pub output_rpm: f64,
+    pub raw_angle_deg: f64,
+    pub motor_angle_deg: f64,
+    pub angle_deg: f64,
+    pub current_a: f64,
+    pub current_in_a: f64,
+    pub duty_percent: f64,
+    pub temp_fet: f64,
+    pub temp_motor: f64,
+    pub tacho: i32,
+    pub vin: f64,
+    pub output_cmd: f64,
+    pub target: f64,
+    pub control_mode: String,
+}
+
 /// CAN接続ステータス通知データ
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanStatusEvent {
@@ -229,7 +344,8 @@ pub struct CanStatusEvent {
 pub struct CanFrameEvent {
     pub direction: String,
     pub channel: String,
-    pub id: u16,
+    pub id: u32,
+    pub is_extended: bool,
     pub dlc: u8,
     pub data: Vec<u8>,
 }
@@ -251,11 +367,17 @@ pub enum WsEvent {
         name: String,
         data: RobomasFeedbackData,
     },
+    #[serde(rename = "vesc_feedback")]
+    VescFeedback {
+        name: String,
+        data: VescFeedbackData,
+    },
     #[serde(rename = "raw_can_frame")]
     RawCanFrame { data: String },
     #[serde(rename = "can_rx_frame")]
     CanRxFrame {
-        id: u16,
+        id: u32,
+        is_extended: bool,
         data: Vec<u8>,
         channel: String,
     },

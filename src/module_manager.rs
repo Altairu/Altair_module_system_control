@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 
 use crate::types::{
     CanFrameEvent, MddFeedbackData, ModuleConfig, ModulesConfigFile, MotorParam,
-    RobomasFeedbackData, RobomasParam, WsEvent,
+    RobomasFeedbackData, RobomasParam, VescFeedbackData, VescParam, WsEvent,
 };
 
 fn resolve_module_channel(m: &ModuleConfig) -> &str {
@@ -231,12 +231,188 @@ fn compute_robomas_output(param: &RobomasParam, st: &mut RobomasState, now: Inst
     out_i16
 }
 
+// --- VESC (30A 6S FOC互換ESC) 定数・状態・PID計算 ---
+const VESC_CMD_SET_DUTY: u32 = 0;
+const VESC_CMD_SET_CURRENT: u32 = 1;
+const VESC_CMD_SET_CURRENT_BRAKE: u32 = 2;
+const VESC_CMD_SET_RPM: u32 = 3;
+
+const VESC_STATUS_1: u32 = 9;
+const VESC_STATUS_4: u32 = 16;
+const VESC_STATUS_5: u32 = 27;
+
+/// VESC ID (0x00〜0xFF, 既定 0x64) をパースする
+pub fn parse_vesc_id(s: &str) -> Option<u8> {
+    let trimmed = s.trim();
+    if let Some(hex_part) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        u8::from_str_radix(hex_part, 16).ok()
+    } else if let Ok(dec) = trimmed.parse::<u8>() {
+        Some(dec)
+    } else {
+        u8::from_str_radix(trimmed, 16).ok()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct VescState {
+    target: f64,
+    mode_override: Option<String>,
+    force_stop: bool,
+    prev_raw_angle: Option<f64>,
+    total_elec_angle: f64,
+    elec_angle_offset: f64,
+    feedback: VescFeedbackData,
+    vel_integral: f64,
+    vel_prev_error: f64,
+    pos_integral: f64,
+    pos_prev_error: f64,
+    last_pid_time: Option<Instant>,
+}
+
+impl Default for VescState {
+    fn default() -> Self {
+        Self {
+            target: 0.0,
+            mode_override: None,
+            force_stop: false,
+            prev_raw_angle: None,
+            total_elec_angle: 0.0,
+            elec_angle_offset: 0.0,
+            feedback: VescFeedbackData::default(),
+            vel_integral: 0.0,
+            vel_prev_error: 0.0,
+            pos_integral: 0.0,
+            pos_prev_error: 0.0,
+            last_pid_time: None,
+        }
+    }
+}
+
+impl VescState {
+    fn reset_pid(&mut self) {
+        self.vel_integral = 0.0;
+        self.vel_prev_error = 0.0;
+        self.pos_integral = 0.0;
+        self.pos_prev_error = 0.0;
+        self.last_pid_time = None;
+    }
+}
+
+/// VESC の制御モードに応じた (CANコマンドID, raw_i32) を計算する
+fn compute_vesc_output(param: &VescParam, st: &mut VescState, now: Instant) -> (u32, i32) {
+    let dt = match st.last_pid_time {
+        Some(prev) => now.duration_since(prev).as_secs_f64().clamp(0.0005, 0.1),
+        None => 0.01,
+    };
+    st.last_pid_time = Some(now);
+
+    if st.force_stop {
+        st.feedback.output_cmd = 0.0;
+        return (VESC_CMD_SET_CURRENT, 0);
+    }
+
+    let mode = st
+        .mode_override
+        .as_deref()
+        .unwrap_or(param.control_mode.as_str());
+    let dir = if param.direction < 0 { -1.0 } else { 1.0 };
+    let target = st.target * dir;
+    let max_duty = param.max_duty.abs().clamp(0.0, 0.95);
+    let max_curr = param.max_current.abs().max(0.0);
+    let pole_pairs = param.pole_pairs.max(1) as f64;
+    let gear_ratio = if param.gear_ratio.abs() > 1e-6 {
+        param.gear_ratio
+    } else {
+        1.0
+    };
+
+    let (cmd_id, raw_val, disp_out) = match mode {
+        "duty" => {
+            st.vel_integral = 0.0;
+            st.pos_integral = 0.0;
+            let d = target.clamp(-max_duty, max_duty);
+            (VESC_CMD_SET_DUTY, (d * 100000.0).round() as i32, d)
+        }
+        "current" => {
+            st.vel_integral = 0.0;
+            st.pos_integral = 0.0;
+            let c = target.clamp(-max_curr, max_curr);
+            (VESC_CMD_SET_CURRENT, (c * 1000.0).round() as i32, c)
+        }
+        "brake" => {
+            st.vel_integral = 0.0;
+            st.pos_integral = 0.0;
+            let b = target.abs().clamp(0.0, max_curr);
+            (VESC_CMD_SET_CURRENT_BRAKE, (b * 1000.0).round() as i32, b)
+        }
+        "rpm" => {
+            st.vel_integral = 0.0;
+            st.pos_integral = 0.0;
+            let erpm = target * gear_ratio * pole_pairs;
+            (VESC_CMD_SET_RPM, erpm.round() as i32, target)
+        }
+        "speed_pid" => {
+            st.pos_integral = 0.0;
+            let err = target - st.feedback.output_rpm;
+            let deriv = (err - st.vel_prev_error) / dt;
+            st.vel_prev_error = err;
+            if param.vel_ki.abs() > 1e-9 {
+                let max_i = max_duty / param.vel_ki.abs();
+                st.vel_integral = (st.vel_integral + err * dt).clamp(-max_i, max_i);
+            } else {
+                st.vel_integral = 0.0;
+            }
+            let d = (param.vel_kp * err + param.vel_ki * st.vel_integral + param.vel_kd * deriv)
+                .clamp(-max_duty, max_duty);
+            (VESC_CMD_SET_DUTY, (d * 100000.0).round() as i32, d)
+        }
+        "position_pid" => {
+            let pos_err = target - st.feedback.angle_deg;
+            let pos_deriv = (pos_err - st.pos_prev_error) / dt;
+            st.pos_prev_error = pos_err;
+            let max_spd = param.max_speed_rpm.abs().max(1.0);
+            if param.pos_ki.abs() > 1e-9 {
+                let max_pi = max_spd / param.pos_ki.abs();
+                st.pos_integral = (st.pos_integral + pos_err * dt).clamp(-max_pi, max_pi);
+            } else {
+                st.pos_integral = 0.0;
+            }
+            let target_rpm = (param.pos_kp * pos_err
+                + param.pos_ki * st.pos_integral
+                + param.pos_kd * pos_deriv)
+                .clamp(-max_spd, max_spd);
+
+            let vel_err = target_rpm - st.feedback.output_rpm;
+            let vel_deriv = (vel_err - st.vel_prev_error) / dt;
+            st.vel_prev_error = vel_err;
+            if param.vel_ki.abs() > 1e-9 {
+                let max_i = max_duty / param.vel_ki.abs();
+                st.vel_integral = (st.vel_integral + vel_err * dt).clamp(-max_i, max_i);
+            } else {
+                st.vel_integral = 0.0;
+            }
+            let d = (param.vel_kp * vel_err
+                + param.vel_ki * st.vel_integral
+                + param.vel_kd * vel_deriv)
+                .clamp(-max_duty, max_duty);
+            (VESC_CMD_SET_DUTY, (d * 100000.0).round() as i32, d)
+        }
+        _ => (VESC_CMD_SET_CURRENT, 0, 0.0),
+    };
+
+    st.feedback.output_cmd = disp_out;
+    st.feedback.target = st.target;
+    st.feedback.control_mode = mode.to_string();
+    (cmd_id, raw_val)
+}
+
 struct ManagerInner {
     config: ModulesConfigFile,
     mdd_targets: HashMap<String, [f64; 4]>,
     servo_angles: HashMap<String, [u8; 6]>,
     solenoid_valves: HashMap<String, [bool; 12]>,
     robomas_states: HashMap<String, RobomasState>,
+    vesc_states: HashMap<String, VescState>,
     mdd_feedback_cache: HashMap<String, MddFeedbackData>,
     mdd_param_sent_at: HashMap<String, Instant>,
     mdd_param_confirmed: HashMap<String, bool>,
@@ -253,6 +429,7 @@ pub struct ModuleManager {
     config_path: PathBuf,
     inner: Arc<Mutex<ManagerInner>>,
     send_can_fn: Arc<dyn Fn(u16, &[u8], &str, bool) + Send + Sync>,
+    send_ext_can_fn: Arc<Mutex<Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>>>,
     ws_tx: broadcast::Sender<WsEvent>,
 }
 
@@ -270,6 +447,7 @@ impl ModuleManager {
                 servo_angles: HashMap::new(),
                 solenoid_valves: HashMap::new(),
                 robomas_states: HashMap::new(),
+                vesc_states: HashMap::new(),
                 mdd_feedback_cache: HashMap::new(),
                 mdd_param_sent_at: HashMap::new(),
                 mdd_param_confirmed: HashMap::new(),
@@ -279,12 +457,18 @@ impl ModuleManager {
                 is_sending_params: false,
             })),
             send_can_fn,
+            send_ext_can_fn: Arc::new(Mutex::new(None)),
             ws_tx,
         };
 
         mgr.load_config_and_initialize();
         mgr.spawn_control_loop();
         mgr
+    }
+
+    /// 拡張29bit CANフレーム送信コールバックを設定する (VESC等)
+    pub fn set_ext_can_sender(&self, f: Arc<dyn Fn(u32, &[u8]) + Send + Sync>) {
+        *self.send_ext_can_fn.lock().unwrap() = Some(f);
     }
 
     pub fn load_config_and_initialize(&self) {
@@ -328,7 +512,46 @@ impl ModuleManager {
                 }
                 continue;
             }
+            if m.module_type == "vesc" {
+                if let Some(vid) = parse_vesc_id(&m.base_id) {
+                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
+                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
+                        ext_fn(arb_id, &[0u8; 4]);
+                    }
+                }
+                continue;
+            }
+            if m.module_type == "vesc" {
+                if parse_vesc_id(&m.base_id).is_some() {
+                    let entry = g.vesc_states.entry(m.name.clone()).or_default();
+                    let mode = m
+                        .vesc
+                        .as_ref()
+                        .map(|p| p.control_mode.clone())
+                        .unwrap_or_else(|| "duty".to_string());
+                    entry.feedback.control_mode = mode;
+                }
+                continue;
+            }
+            if m.module_type == "vesc" {
+                if let Some(vid) = parse_vesc_id(&m.base_id) {
+                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
+                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
+                        ext_fn(arb_id, &[0u8; 4]);
+                    }
+                }
+                continue;
+            }
             if parse_hex_id(&m.base_id).is_none() {
+                continue;
+            }
+            if m.module_type == "vesc" {
+                if let Some(vid) = parse_vesc_id(&m.base_id) {
+                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
+                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
+                        ext_fn(arb_id, &[0u8; 4]);
+                    }
+                }
                 continue;
             }
             match m.module_type.as_str() {
@@ -457,6 +680,31 @@ impl ModuleManager {
         }
     }
 
+    pub fn set_vesc_command(&self, name: &str, target: f64, mode_override: Option<&str>) {
+        let mut g = self.inner.lock().unwrap();
+        let entry = g.vesc_states.entry(name.to_string()).or_default();
+        let clean_target = if target.is_finite() { target } else { 0.0 };
+        let new_mode = mode_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if new_mode != entry.mode_override {
+            entry.reset_pid();
+            entry.mode_override = new_mode;
+        }
+        entry.force_stop = false;
+        entry.target = clean_target;
+    }
+
+    pub fn reset_vesc_zero(&self, name: &str) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(st) = g.vesc_states.get_mut(name) {
+            st.elec_angle_offset = st.total_elec_angle;
+            st.feedback.motor_angle_deg = 0.0;
+            st.feedback.angle_deg = 0.0;
+            st.reset_pid();
+        }
+    }
+
     pub fn emergency_stop_all(&self) {
         let modules = {
             let mut g = self.inner.lock().unwrap();
@@ -471,6 +719,11 @@ impl ModuleManager {
                     g.solenoid_valves.insert(m.name.clone(), [false; 12]);
                 } else if m.module_type == "robomas" {
                     let entry = g.robomas_states.entry(m.name.clone()).or_default();
+                    entry.force_stop = true;
+                    entry.target = 0.0;
+                    entry.reset_pid();
+                } else if m.module_type == "vesc" {
+                    let entry = g.vesc_states.entry(m.name.clone()).or_default();
                     entry.force_stop = true;
                     entry.target = 0.0;
                     entry.reset_pid();
@@ -494,6 +747,15 @@ impl ModuleManager {
                     if !sent_robomas_zero.contains_key(&key) {
                         sent_robomas_zero.insert(key, true);
                         (self.send_can_fn)(tx_id, &[0u8; 8], ch, false);
+                    }
+                }
+                continue;
+            }
+            if m.module_type == "vesc" {
+                if let Some(vid) = parse_vesc_id(&m.base_id) {
+                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
+                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
+                        ext_fn(arb_id, &[0u8; 4]);
                     }
                 }
                 continue;
@@ -525,6 +787,11 @@ impl ModuleManager {
                     entry.force_stop = true;
                     entry.target = 0.0;
                     entry.reset_pid();
+                } else if m.module_type == "vesc" {
+                    let entry = g.vesc_states.entry(m.name.clone()).or_default();
+                    entry.force_stop = true;
+                    entry.target = 0.0;
+                    entry.reset_pid();
                 }
             }
             mods
@@ -545,6 +812,15 @@ impl ModuleManager {
                     if !sent_robomas_zero.contains_key(&key) {
                         sent_robomas_zero.insert(key, true);
                         (self.send_can_fn)(tx_id, &[0u8; 8], ch, false);
+                    }
+                }
+                continue;
+            }
+            if m.module_type == "vesc" {
+                if let Some(vid) = parse_vesc_id(&m.base_id) {
+                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
+                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
+                        ext_fn(arb_id, &[0u8; 4]);
                     }
                 }
                 continue;
@@ -862,7 +1138,7 @@ impl ModuleManager {
                 if !channel_matches(&mod_ch, &frame.channel) {
                     continue;
                 }
-                if can_id == base_id + 0x30 {
+                if can_id == (base_id as u32) + 0x30 {
                     if data.len() < 6 {
                         continue;
                     }
@@ -947,7 +1223,7 @@ impl ModuleManager {
                             data: cache,
                         });
                     }
-                } else if can_id == base_id + 0x40 {
+                } else if can_id == (base_id as u32) + 0x40 {
                     if data.len() < 8 {
                         continue;
                     }
@@ -966,7 +1242,7 @@ impl ModuleManager {
                             data: cache,
                         });
                     }
-                } else if can_id == base_id + 0x50 {
+                } else if can_id == (base_id as u32) + 0x50 {
                     if data.len() < 8 {
                         continue;
                     }
@@ -1014,7 +1290,7 @@ impl ModuleManager {
                 .collect();
 
             for (mod_name, model, rx_id, mod_ch) in rm_mods {
-                if can_id != rx_id || !channel_matches(&mod_ch, &frame.channel) {
+                if can_id != (rx_id as u32) || !channel_matches(&mod_ch, &frame.channel) {
                     continue;
                 }
                 if data.len() < 6 {
@@ -1065,6 +1341,98 @@ impl ModuleManager {
             }
         }
 
+        // VESC 拡張29bitフレームのフィードバック受信処理 (Status 1 / 4 / 5)
+        if frame.is_extended {
+            let cmd_id = frame.id >> 8;
+            let vesc_id = (frame.id & 0xFF) as u8;
+            let vesc_matches: Vec<(String, VescParam)> = {
+                let g = self.inner.lock().unwrap();
+                g.config
+                    .modules
+                    .iter()
+                    .filter(|m| m.module_type == "vesc" && channel_matches(resolve_module_channel(m), &frame.channel))
+                    .filter_map(|m| {
+                        parse_vesc_id(&m.base_id).and_then(|vid| {
+                            if vid == vesc_id {
+                                Some((m.name.clone(), m.vesc.clone().unwrap_or_default()))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect()
+            };
+
+            if !vesc_matches.is_empty() {
+                let mut g = self.inner.lock().unwrap();
+                for (mod_name, param) in vesc_matches {
+                    let st = g.vesc_states.entry(mod_name.clone()).or_default();
+                    let pole_pairs = param.pole_pairs.max(1) as f64;
+                    let gear_ratio = if param.gear_ratio.abs() > 1e-6 {
+                        param.gear_ratio
+                    } else {
+                        1.0
+                    };
+                    let mut updated = false;
+
+                    if cmd_id == VESC_STATUS_1 && frame.data.len() >= 8 {
+                        let erpm = i32::from_be_bytes([frame.data[0], frame.data[1], frame.data[2], frame.data[3]]);
+                        let curr_x10 = i16::from_be_bytes([frame.data[4], frame.data[5]]);
+                        let duty_x1000 = i16::from_be_bytes([frame.data[6], frame.data[7]]);
+                        let motor_rpm = (erpm as f64) / pole_pairs;
+                        let output_rpm = motor_rpm / gear_ratio;
+                        st.feedback.erpm = erpm;
+                        st.feedback.motor_rpm = motor_rpm;
+                        st.feedback.output_rpm = output_rpm;
+                        st.feedback.current_a = (curr_x10 as f64) / 10.0;
+                        st.feedback.duty_percent = (duty_x1000 as f64) / 10.0;
+                        updated = true;
+                    } else if cmd_id == VESC_STATUS_4 && frame.data.len() >= 8 {
+                        let t_fet = i16::from_be_bytes([frame.data[0], frame.data[1]]);
+                        let t_mot = i16::from_be_bytes([frame.data[2], frame.data[3]]);
+                        let c_in = i16::from_be_bytes([frame.data[4], frame.data[5]]);
+                        let pid_pos = i16::from_be_bytes([frame.data[6], frame.data[7]]);
+                        let angle_deg = (pid_pos as f64) / 50.0;
+                        if let Some(prev) = st.prev_raw_angle {
+                            let mut diff = angle_deg - prev;
+                            if diff > 180.0 {
+                                diff -= 360.0;
+                            } else if diff < -180.0 {
+                                diff += 360.0;
+                            }
+                            st.total_elec_angle += diff;
+                        }
+                        st.prev_raw_angle = Some(angle_deg);
+
+                        let rel_elec = st.total_elec_angle - st.elec_angle_offset;
+                        let motor_angle_deg = rel_elec / pole_pairs;
+                        let output_angle_deg = motor_angle_deg / gear_ratio;
+
+                        st.feedback.temp_fet = (t_fet as f64) / 10.0;
+                        st.feedback.temp_motor = (t_mot as f64) / 10.0;
+                        st.feedback.current_in_a = (c_in as f64) / 10.0;
+                        st.feedback.raw_angle_deg = angle_deg;
+                        st.feedback.motor_angle_deg = motor_angle_deg;
+                        st.feedback.angle_deg = output_angle_deg;
+                        updated = true;
+                    } else if cmd_id == VESC_STATUS_5 && frame.data.len() >= 6 {
+                        let tacho = i32::from_be_bytes([frame.data[0], frame.data[1], frame.data[2], frame.data[3]]);
+                        let vin_x10 = i16::from_be_bytes([frame.data[4], frame.data[5]]);
+                        st.feedback.tacho = tacho;
+                        st.feedback.vin = (vin_x10 as f64) / 10.0;
+                        updated = true;
+                    }
+
+                    if updated {
+                        events_to_send.push(WsEvent::VescFeedback {
+                            name: mod_name,
+                            data: st.feedback.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
         for ev in events_to_send {
             let _ = self.ws_tx.send(ev);
         }
@@ -1073,6 +1441,7 @@ impl ModuleManager {
     fn spawn_control_loop(&self) {
         let inner = self.inner.clone();
         let send_can_fn = self.send_can_fn.clone();
+        let send_ext_can_fn = self.send_ext_can_fn.clone();
 
         std::thread::spawn(move || {
             #[cfg(target_os = "windows")]
@@ -1132,6 +1501,34 @@ impl ModuleManager {
                                 entry.0[slot] = out_i16;
                                 if should_send {
                                     entry.1 = true;
+                                }
+                                continue;
+                            }
+
+                            if m.module_type == "vesc" {
+                                let param = m.vesc.clone().unwrap_or_default();
+                                let Some(vid) = parse_vesc_id(&m.base_id) else {
+                                    continue;
+                                };
+                                let st = g.vesc_states.entry(m.name.clone()).or_default();
+                                let eff_mode = st
+                                    .mode_override
+                                    .as_deref()
+                                    .unwrap_or(param.control_mode.as_str());
+                                let active_manual = !st.force_stop
+                                    && (st.target.abs() > 0.0001
+                                        || (eff_mode == "position_pid"
+                                            && st.feedback.angle_deg.abs() > 0.5));
+                                if is_running || active_manual {
+                                    let (cmd_id, raw_val) =
+                                        compute_vesc_output(&param, st, loop_start);
+                                    let arb_id = (cmd_id << 8) | (vid as u32);
+                                    let data = raw_val.to_be_bytes();
+                                    if let Some(ref ext_fn) = *send_ext_can_fn.lock().unwrap() {
+                                        ext_fn(arb_id, &data);
+                                    }
+                                } else {
+                                    st.feedback.output_cmd = 0.0;
                                 }
                                 continue;
                             }

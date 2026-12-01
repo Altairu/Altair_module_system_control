@@ -16,7 +16,7 @@ struct UsbInner {
     active_port: String,
     is_connected: bool,
     last_error: String,
-    tx_queue: VecDeque<(u16, Vec<u8>)>,
+    tx_queue: VecDeque<(u32, Vec<u8>, bool)>,
     connect_req: Option<String>,
     disconnect_req: bool,
 }
@@ -133,7 +133,7 @@ impl UsbCanBridge {
         if !g.is_connected {
             return;
         }
-        let standard_id = id & 0x7FF;
+        let standard_id = (id & 0x7FF) as u32;
         if standard_id == 0 {
             return;
         }
@@ -141,7 +141,21 @@ impl UsbCanBridge {
         if g.tx_queue.len() >= 128 {
             g.tx_queue.pop_front();
         }
-        g.tx_queue.push_back((standard_id, data[..dlc].to_vec()));
+        g.tx_queue.push_back((standard_id, data[..dlc].to_vec(), false));
+    }
+
+    /// 拡張29bit CANフレームを送信する (VESC等)
+    pub fn send_extended_frame(&self, extended_id: u32, data: &[u8]) {
+        let mut g = self.inner.lock().unwrap();
+        if !g.is_connected {
+            return;
+        }
+        let ext_id = extended_id & 0x1FFF_FFFF;
+        let dlc = data.len().min(8);
+        if g.tx_queue.len() >= 128 {
+            g.tx_queue.pop_front();
+        }
+        g.tx_queue.push_back((ext_id, data[..dlc].to_vec(), true));
     }
 
     fn spawn_worker(&self) {
@@ -234,9 +248,13 @@ impl UsbCanBridge {
                             let mut g = inner.lock().unwrap();
                             g.tx_queue.pop_front()
                         };
-                        if let Some((can_id, data)) = next_tx {
+                        if let Some((can_id, data, is_extended)) = next_tx {
                             let dlc = data.len().min(8);
-                            let mut cmd = format!("t{:03X}{:X}", can_id, dlc);
+                            let mut cmd = if is_extended {
+                                format!("T{:08X}{:X}", can_id & 0x1FFF_FFFF, dlc)
+                            } else {
+                                format!("t{:03X}{:X}", can_id & 0x7FF, dlc)
+                            };
                             for b in &data[..dlc] {
                                 cmd.push_str(&format!("{:02X}", b));
                             }
@@ -250,6 +268,7 @@ impl UsbCanBridge {
                                     direction: "TX".to_string(),
                                     channel: "usb".to_string(),
                                     id: can_id,
+                                    is_extended,
                                     dlc: dlc as u8,
                                     data,
                                 });
@@ -308,24 +327,31 @@ impl UsbCanBridge {
     }
 
     fn parse_slcan_line(line: &str, rx_tx: &broadcast::Sender<CanFrameEvent>) {
-        // 標準フレーム: tIIILDD...
         let bytes = line.as_bytes();
-        if bytes.len() < 5 || bytes[0] != b't' {
+        if bytes.is_empty() {
             return;
         }
-        let Ok(can_id) = u16::from_str_radix(&line[1..4], 16) else {
+        let (is_extended, id_len, header_len) = match bytes[0] {
+            b't' => (false, 3usize, 5usize),
+            b'T' => (true, 8usize, 10usize),
+            _ => return,
+        };
+        if bytes.len() < header_len {
+            return;
+        }
+        let Ok(can_id) = u32::from_str_radix(&line[1..1 + id_len], 16) else {
             return;
         };
-        let Ok(dlc) = usize::from_str_radix(&line[4..5], 16) else {
+        let Ok(dlc) = usize::from_str_radix(&line[1 + id_len..header_len], 16) else {
             return;
         };
         let dlc = dlc.min(8);
-        if line.len() < 5 + dlc * 2 {
+        if line.len() < header_len + dlc * 2 {
             return;
         }
         let mut data = Vec::with_capacity(dlc);
         for i in 0..dlc {
-            let start = 5 + i * 2;
+            let start = header_len + i * 2;
             if let Ok(val) = u8::from_str_radix(&line[start..start + 2], 16) {
                 data.push(val);
             } else {
@@ -337,6 +363,7 @@ impl UsbCanBridge {
             direction: "RX".to_string(),
             channel: "usb".to_string(),
             id: can_id,
+            is_extended,
             dlc: dlc as u8,
             data,
         });
