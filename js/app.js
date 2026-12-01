@@ -4234,6 +4234,68 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  Blockly.Blocks['vesc_move'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("VESC:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('vesc')), "NAME")
+        .appendField("を")
+        .appendField(new Blockly.FieldDropdown([
+          ["Duty (-0.95〜0.95)", "duty"],
+          ["電流 (A)", "current"],
+          ["VESC RPM (出力軸rpm)", "rpm"],
+          ["速度PID (出力軸rpm)", "speed_pid"],
+          ["位置PID (出力軸deg)", "position_pid"],
+          ["ブレーキ電流 (A)", "brake"]
+        ]), "MODE");
+      this.appendValueInput("TARGET")
+        .setCheck("Number")
+        .appendField("目標値");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(200);
+      this.setTooltip("VESCモーターに目標値(Duty/電流/RPM/速度PID/位置PID/ブレーキ)を送信します。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['vesc_reset_zero'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("VESC:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('vesc')), "NAME")
+        .appendField("の現在角度を 0° にリセット");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(200);
+      this.setTooltip("VESCモーターの累積角度を0°にリセットします。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['vesc_feedback_val'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("VESC:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('vesc')), "NAME")
+        .appendField("の")
+        .appendField(new Blockly.FieldDropdown([
+          ["出力軸角度 (deg)", "angle_deg"],
+          ["出力軸速度 (rpm)", "output_rpm"],
+          ["モーター速度 (rpm)", "motor_rpm"],
+          ["電流 (A)", "current_a"],
+          ["Duty (%)", "duty_percent"],
+          ["FET温度 (℃)", "temp_fet"],
+          ["モーター温度 (℃)", "temp_motor"],
+          ["電源電圧 (V)", "vin"]
+        ]), "FIELD");
+      this.setOutput(true, "Number");
+      this.setColour(200);
+      this.setTooltip("VESCモーターのフィードバック値を取得します。");
+      this.setHelpUrl("");
+    }
+  };
+
   const CAN_DTYPE_DROPDOWN = [
     ["uint8 (符号なし1B)", "uint8"],
     ["int8 (符号あり1B)", "int8"],
@@ -4707,6 +4769,28 @@ document.addEventListener("DOMContentLoaded", () => {
     return [`self.get_module("${name}").get_feedback().${field}`, getAtomicOrder()];
   });
 
+  registerGenerator('vesc_move', function (block, generator) {
+    const gen = generator || pyGen;
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return '';
+    const mode = block.getFieldValue('MODE') || 'duty';
+    const target = gen.valueToCode(block, 'TARGET', getAtomicOrder()) || '0';
+    return `self.get_module("${name}").set_target(${target}, mode="${mode}")\n`;
+  });
+
+  registerGenerator('vesc_reset_zero', function (block) {
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return '';
+    return `self.get_module("${name}").reset_zero()\n`;
+  });
+
+  registerGenerator('vesc_feedback_val', function (block) {
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return ['0.0', getAtomicOrder()];
+    const field = block.getFieldValue('FIELD') || 'angle_deg';
+    return [`self.get_module("${name}").get_feedback().${field}`, getAtomicOrder()];
+  });
+
   function sanitizeCanIdLiteral(raw) {
     const cleaned = String(raw || "0x400").trim().replace(/[^0-9a-fA-FxX]/g, "");
     return JSON.stringify(cleaned || "0x400");
@@ -5151,6 +5235,13 @@ if __name__ == '__main__':
         </block>
         <block type="robomas_reset_zero"></block>
         <block type="robomas_feedback_val"></block>
+      </category>
+      <category name="VESC" colour="200">
+        <block type="vesc_move">
+          <value name="TARGET"><block type="math_number"><field name="NUM">0</field></block></value>
+        </block>
+        <block type="vesc_reset_zero"></block>
+        <block type="vesc_feedback_val"></block>
       </category>
       <category name="汎用 CAN" colour="195">
         <block type="can_read_value"></block>

@@ -15,14 +15,17 @@ extern "system" {
 
 const ANALYZER_RX_SIZE: usize = 60;
 const ANALYZER_TX_SIZE: usize = 20;
+const ANALYZER_EXT_TX_SIZE: usize = 30;
 
 #[derive(Clone)]
 struct TxQueueItem {
-    can_id: u16,
+    can_id: u32,
+    is_extended: bool,
     send_to_can1: bool,
     send_to_can2: bool,
     is_config_frame: bool,
-    payload: [u8; ANALYZER_TX_SIZE],
+    payload: [u8; ANALYZER_EXT_TX_SIZE],
+    payload_len: usize,
     dlc: u8,
     raw_data: Vec<u8>,
 }
@@ -208,6 +211,67 @@ impl EthCanBridge {
         guard.tx_queue.clear();
     }
 
+    /// 拡張29bit CANフレームを送信キューへ登録 (VESC等)
+    pub fn send_extended_frame(&self, ext_id: u32, data: &[u8], channel: &str) {
+        let mut guard = self.inner.lock().unwrap();
+        if !guard.is_connected {
+            return;
+        }
+        let eid = ext_id & 0x1FFF_FFFF;
+        let dlc = data.len().min(8);
+        let eff_channel = match channel.trim().to_ascii_lowercase().as_str() {
+            "can1" => "can1",
+            "can2" => "can2",
+            "both" => "both",
+            _ => guard.can_channel.as_str(),
+        };
+        let (send_to_can1, send_to_can2) = match eff_channel {
+            "can2" => (false, true),
+            "both" => (true, true),
+            _ => (true, false),
+        };
+
+        let mut payload = [0u8; ANALYZER_EXT_TX_SIZE];
+        payload[20] = 0xEE;
+        if send_to_can1 {
+            payload[0] = ((dlc as u8) & 0x0F) << 4;
+            payload[21] |= 0x01;
+            payload[22] = ((eid >> 24) & 0xFF) as u8;
+            payload[23] = ((eid >> 16) & 0xFF) as u8;
+            payload[24] = ((eid >> 8) & 0xFF) as u8;
+            payload[25] = (eid & 0xFF) as u8;
+            for i in 0..dlc {
+                payload[2 + i] = data[i];
+            }
+        }
+        if send_to_can2 {
+            payload[10] = ((dlc as u8) & 0x0F) << 4;
+            payload[21] |= 0x02;
+            payload[26] = ((eid >> 24) & 0xFF) as u8;
+            payload[27] = ((eid >> 16) & 0xFF) as u8;
+            payload[28] = ((eid >> 8) & 0xFF) as u8;
+            payload[29] = (eid & 0xFF) as u8;
+            for i in 0..dlc {
+                payload[12 + i] = data[i];
+            }
+        }
+
+        if guard.tx_queue.len() >= 128 {
+            guard.tx_queue.pop_front();
+        }
+        guard.tx_queue.push_back(TxQueueItem {
+            can_id: eid,
+            is_extended: true,
+            send_to_can1,
+            send_to_can2,
+            is_config_frame: false,
+            payload,
+            payload_len: ANALYZER_EXT_TX_SIZE,
+            dlc: dlc as u8,
+            raw_data: data[..dlc].to_vec(),
+        });
+    }
+
     /// CANフレームを送信キューへ登録
     ///
     /// is_config_frame は MDD のパラメータ/起動トリガ (Base ID + 0x00..0x03, 0x10) のときだけ true にする。
@@ -238,7 +302,7 @@ impl EthCanBridge {
             _ => (true, false),
         };
 
-        let mut payload = [0u8; ANALYZER_TX_SIZE];
+        let mut payload = [0u8; ANALYZER_EXT_TX_SIZE];
         if send_to_can1 {
             payload[0] = ((standard_id >> 8) & 0xFF) as u8;
             payload[1] = (standard_id & 0xFF) as u8;
@@ -255,11 +319,13 @@ impl EthCanBridge {
         }
 
         let item = TxQueueItem {
-            can_id: standard_id,
+            can_id: standard_id as u32,
+            is_extended: false,
             send_to_can1,
             send_to_can2,
             is_config_frame,
             payload,
+            payload_len: ANALYZER_TX_SIZE,
             dlc: dlc as u8,
             raw_data: data[..dlc].to_vec(),
         };
@@ -316,14 +382,14 @@ impl EthCanBridge {
             let mut rx_buffer = [0u8; ANALYZER_RX_SIZE];
             let mut buffer_filled = 0usize;
 
-            let mut last_rx_id = [0u16; 2];
+            let mut last_rx_id = [0u32; 2];
             let mut last_rx_data = [[0u8; 8]; 2];
             let mut last_rx_publish_time0 = Instant::now() - Duration::from_millis(100);
             let mut last_rx_publish_time1 = Instant::now() - Duration::from_millis(100);
 
             let mut last_wire_send_time = Instant::now() - Duration::from_millis(100);
             let mut last_config_tx_time = Instant::now() - Duration::from_millis(100);
-            let mut last_sent_config_id: Option<u16> = None;
+            let mut last_sent_config_id: Option<u32> = None;
             let mut last_reconnect_attempt = Instant::now() - Duration::from_secs(2);
 
             loop {
@@ -509,14 +575,16 @@ impl EthCanBridge {
                             }
                         };
 
-                        let mut tx_payload = [0u8; ANALYZER_TX_SIZE];
+                        let mut tx_payload = [0u8; ANALYZER_EXT_TX_SIZE];
+                        let mut tx_payload_len = ANALYZER_TX_SIZE;
                         let mut is_config_tx = false;
-                        let mut sent_can_id: Option<u16> = None;
+                        let mut sent_can_id: Option<u32> = None;
                         let mut should_send_wire = false;
                         let mut event_to_send: Option<CanFrameEvent> = None;
 
                         if let Some(item) = next_item {
                             tx_payload.copy_from_slice(&item.payload);
+                            tx_payload_len = item.payload_len;
                             is_config_tx = item.is_config_frame;
                             sent_can_id = Some(item.can_id);
                             should_send_wire = true;
@@ -529,8 +597,8 @@ impl EthCanBridge {
                                 } else {
                                     "can1".to_string()
                                 },
-                                id: item.can_id as u32,
-                                is_extended: false,
+                                id: item.can_id,
+                                is_extended: item.is_extended,
                                 dlc: item.dlc,
                                 data: item.raw_data,
                             });
@@ -542,13 +610,14 @@ impl EthCanBridge {
                                 && since_last_send_ms >= 5.0
                                 && since_config_tx_ms >= 15.0
                             {
-                                tx_payload = [0u8; ANALYZER_TX_SIZE];
+                                tx_payload = [0u8; ANALYZER_EXT_TX_SIZE];
+                                tx_payload_len = ANALYZER_TX_SIZE;
                                 should_send_wire = true;
                             }
                         }
 
                         if should_send_wire {
-                                match sock.write_all(&tx_payload) {
+                                match sock.write_all(&tx_payload[..tx_payload_len]) {
                                     Ok(()) => {
                                         let _ = sock.flush();
                                         did_work = true;
@@ -611,7 +680,7 @@ impl EthCanBridge {
 
     fn parse_and_publish_rx(
         buf: &[u8; ANALYZER_RX_SIZE],
-        last_rx_id: &mut [u16; 2],
+        last_rx_id: &mut [u32; 2],
         last_rx_data: &mut [[u8; 8]; 2],
         last_rx_publish_time0: &mut Instant,
         last_rx_publish_time1: &mut Instant,
@@ -621,10 +690,18 @@ impl EthCanBridge {
 
         // モジュール単位で CAN1 / CAN2 を個別に割り当てた場合でもフィードバックを受信できるよう、
         // 60B パケットに含まれる CAN1 (0..9) と CAN2 (10..19) の両方を常に確認する
-        // 1. CAN1 受信フレームの復元 (オフセット 0..9)
+        // 1. CAN1 受信フレームの復元 (オフセット 0..9 + 拡張ID 20..22)
         {
-            let can1_id = (((buf[0] as u16) << 8) | (buf[1] as u16)) & 0x7FF;
-            if can1_id != 0 {
+            let can1_ext = (buf[20] & 0x80) != 0;
+            let can1_id: u32 = if can1_ext {
+                (((buf[20] & 0x1F) as u32) << 24)
+                    | ((buf[21] as u32) << 16)
+                    | ((buf[22] as u32) << 8)
+                    | (buf[1] as u32)
+            } else {
+                ((((buf[0] as u16) << 8) | (buf[1] as u16)) & 0x7FF) as u32
+            };
+            if can1_id != 0 || can1_ext {
                 let mut current_data = [0u8; 8];
                 current_data.copy_from_slice(&buf[2..10]);
 
@@ -640,8 +717,8 @@ impl EthCanBridge {
                     let _ = rx_tx.send(CanFrameEvent {
                         direction: "RX".to_string(),
                         channel: "can1".to_string(),
-                        id: can1_id as u32,
-                        is_extended: false,
+                        id: can1_id,
+                        is_extended: can1_ext,
                         dlc: 8,
                         data: current_data.to_vec(),
                     });
@@ -649,10 +726,18 @@ impl EthCanBridge {
             }
         }
 
-        // 2. CAN2 受信フレームの復元 (オフセット 10..19)
+        // 2. CAN2 受信フレームの復元 (オフセット 10..19 + 拡張ID 40..42)
         {
-            let can2_id = (((buf[10] as u16) << 8) | (buf[11] as u16)) & 0x7FF;
-            if can2_id != 0 {
+            let can2_ext = (buf[40] & 0x80) != 0;
+            let can2_id: u32 = if can2_ext {
+                (((buf[40] & 0x1F) as u32) << 24)
+                    | ((buf[41] as u32) << 16)
+                    | ((buf[42] as u32) << 8)
+                    | (buf[11] as u32)
+            } else {
+                ((((buf[10] as u16) << 8) | (buf[11] as u16)) & 0x7FF) as u32
+            };
+            if can2_id != 0 || can2_ext {
                 let mut current_data = [0u8; 8];
                 current_data.copy_from_slice(&buf[12..20]);
 
@@ -667,8 +752,8 @@ impl EthCanBridge {
                     let _ = rx_tx.send(CanFrameEvent {
                         direction: "RX".to_string(),
                         channel: "can2".to_string(),
-                        id: can2_id as u32,
-                        is_extended: false,
+                        id: can2_id,
+                        is_extended: can2_ext,
                         dlc: 8,
                         data: current_data.to_vec(),
                     });

@@ -274,8 +274,15 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
         ModuleManager::new(config_path.clone(), send_can_fn.clone(), ws_tx.clone());
     {
         let usb_for_ext = usb_bridge.clone();
+        let eth_for_ext = eth_bridge.clone();
+        let mode_for_ext = active_mode.clone();
         module_manager.set_ext_can_sender(Arc::new(move |ext_id: u32, data: &[u8]| {
-            usb_for_ext.send_extended_frame(ext_id, data);
+            let mode = mode_for_ext.lock().unwrap().clone();
+            if mode == "usb" {
+                usb_for_ext.send_extended_frame(ext_id, data);
+            } else {
+                eth_for_ext.send_extended_frame(ext_id, data, "");
+            }
         }));
     }
     let behavior_runner = BehaviorRunner::new(

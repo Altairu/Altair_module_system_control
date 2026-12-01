@@ -8,6 +8,9 @@
 		},
 		{
 			"path": "../Altair_module_system"
+		},
+		{
+			"path": "../ethernet-can-"
 		}
 	],
 	"settings": {
