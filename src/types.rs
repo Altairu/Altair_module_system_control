@@ -110,6 +110,9 @@ pub struct VescParam {
     /// 最大Duty制限 (0.0〜0.95)
     #[serde(default = "default_vesc_max_duty")]
     pub max_duty: f64,
+    /// Duty変化率制限 [duty/sec] (0以下で無制限)
+    #[serde(default = "default_vesc_duty_ramp_rate")]
+    pub duty_ramp_rate: f64,
     /// 最大電流制限 [A]
     #[serde(default = "default_vesc_max_current")]
     pub max_current: f64,
@@ -142,6 +145,9 @@ fn default_vesc_max_speed() -> f64 {
 fn default_vesc_max_duty() -> f64 {
     0.5
 }
+fn default_vesc_duty_ramp_rate() -> f64 {
+    1.5
+}
 fn default_vesc_max_current() -> f64 {
     10.0
 }
@@ -161,6 +167,7 @@ impl Default for VescParam {
             pos_kd: 0.0,
             max_speed_rpm: default_vesc_max_speed(),
             max_duty: default_vesc_max_duty(),
+            duty_ramp_rate: default_vesc_duty_ramp_rate(),
             max_current: default_vesc_max_current(),
             direction: 1,
         }

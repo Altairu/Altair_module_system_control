@@ -113,6 +113,7 @@ struct RobomasState {
     pos_integral: f64,
     pos_prev_error: f64,
     last_pid_time: Option<Instant>,
+    current_duty: f64,
 }
 
 impl Default for RobomasState {
@@ -130,6 +131,7 @@ impl Default for RobomasState {
             pos_integral: 0.0,
             pos_prev_error: 0.0,
             last_pid_time: None,
+            current_duty: 0.0,
         }
     }
 }
@@ -141,6 +143,7 @@ impl RobomasState {
         self.pos_integral = 0.0;
         self.pos_prev_error = 0.0;
         self.last_pid_time = None;
+        self.current_duty = 0.0;
     }
 }
 
@@ -267,6 +270,7 @@ struct VescState {
     pos_integral: f64,
     pos_prev_error: f64,
     last_pid_time: Option<Instant>,
+    current_duty: f64,
 }
 
 impl Default for VescState {
@@ -284,6 +288,7 @@ impl Default for VescState {
             pos_integral: 0.0,
             pos_prev_error: 0.0,
             last_pid_time: None,
+            current_duty: 0.0,
         }
     }
 }
@@ -295,6 +300,7 @@ impl VescState {
         self.pos_integral = 0.0;
         self.pos_prev_error = 0.0;
         self.last_pid_time = None;
+        self.current_duty = 0.0;
     }
 }
 
@@ -307,6 +313,7 @@ fn compute_vesc_output(param: &VescParam, st: &mut VescState, now: Instant) -> (
     st.last_pid_time = Some(now);
 
     if st.force_stop {
+        st.current_duty = 0.0;
         st.feedback.output_cmd = 0.0;
         return (VESC_CMD_SET_CURRENT, 0);
     }
@@ -398,6 +405,21 @@ fn compute_vesc_output(param: &VescParam, st: &mut VescState, now: Instant) -> (
             (VESC_CMD_SET_DUTY, (d * 100000.0).round() as i32, d)
         }
         _ => (VESC_CMD_SET_CURRENT, 0, 0.0),
+    };
+
+    let (cmd_id, raw_val, disp_out) = if cmd_id == VESC_CMD_SET_DUTY {
+        let ramped = if param.duty_ramp_rate > 0.0 {
+            let max_step = param.duty_ramp_rate * dt;
+            let delta = (disp_out - st.current_duty).clamp(-max_step, max_step);
+            st.current_duty + delta
+        } else {
+            disp_out
+        };
+        st.current_duty = ramped;
+        (cmd_id, (ramped * 100000.0).round() as i32, ramped)
+    } else {
+        st.current_duty = 0.0;
+        (cmd_id, raw_val, disp_out)
     };
 
     st.feedback.output_cmd = disp_out;
