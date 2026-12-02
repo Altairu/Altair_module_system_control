@@ -1508,6 +1508,7 @@ impl ModuleManager {
                                     .unwrap_or(param.control_mode.as_str());
                                 let active_manual = !st.force_stop
                                     && (st.target.abs() > 0.0001
+                                        || st.current_duty.abs() > 0.0001
                                         || (eff_mode == "position_pid"
                                             && st.feedback.angle_deg.abs() > 0.5));
                                 let should_send = is_running || active_manual;
@@ -1539,6 +1540,7 @@ impl ModuleManager {
                                     .unwrap_or(param.control_mode.as_str());
                                 let active_manual = !st.force_stop
                                     && (st.target.abs() > 0.0001
+                                        || st.current_duty.abs() > 0.0001
                                         || (eff_mode == "position_pid"
                                             && st.feedback.angle_deg.abs() > 0.5));
                                 if is_running || active_manual {
