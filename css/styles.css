@@ -1399,8 +1399,8 @@ body {
   box-shadow: -4px 0 24px rgba(60, 64, 67, 0.25);
   z-index: 1000;
   transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .code-drawer.open {
@@ -1411,7 +1411,6 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex: 0 0 auto;
   padding: 20px 24px;
   border-bottom: 1px solid var(--border-light);
   background-color: #f8f9fa;
@@ -1441,20 +1440,13 @@ body {
 
 .code-drawer-body {
   padding: 24px;
-  flex: 1 1 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 12px;
 }
 
-.code-drawer-body > .group-desc,
-.code-drawer-body > .btn {
-  flex: 0 0 auto;
-}
-
 .code-preview-view {
-  flex: 1 1 0;
   min-height: 0;
   min-inline-size: 0;
   overflow: auto;

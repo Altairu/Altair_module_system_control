@@ -5295,6 +5295,19 @@ if __name__ == '__main__':
 
   let blocklyInitialized = false;
 
+  function renderBlocklyCodePreview(code) {
+    const codeTerminal = document.getElementById("blockly-code-terminal");
+    const codeArea = document.getElementById("blockly-code-area");
+    if (!codeArea) return;
+
+    codeArea.textContent = code;
+    if (codeTerminal) {
+      requestAnimationFrame(() => {
+        codeTerminal.scrollTop = codeTerminal.scrollHeight;
+      });
+    }
+  }
+
   function loadDefaultEntryBlock(ws) {
     try {
       ws.clear();
@@ -5353,15 +5366,9 @@ if __name__ == '__main__':
         try {
           const rawCode = Blockly.Python.workspaceToCode(blocklyWorkspace);
           const fullPython = generatePythonCode(rawCode);
-          const codeArea = document.getElementById("blockly-code-area");
-          if (codeArea) {
-            codeArea.textContent = fullPython;
-          }
+          renderBlocklyCodePreview(fullPython);
         } catch (err) {
-          const codeArea = document.getElementById("blockly-code-area");
-          if (codeArea) {
-            codeArea.textContent = "# コード自動生成エラー: " + err.message;
-          }
+          renderBlocklyCodePreview("# コード自動生成エラー: " + err.message);
         }
       });
     } catch (e) {
