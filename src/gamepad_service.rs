@@ -1,6 +1,6 @@
 use gilrs::{Axis, Button, Event, EventType, Gilrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
@@ -28,7 +28,11 @@ impl GamepadService {
     }
 
     /// イベント駆動 (無入力時は最大10ms間隔) の監視スレッドを起動
-    pub fn start(&self, ws_tx: broadcast::Sender<WsEvent>) {
+    pub fn start(
+        &self,
+        ws_tx: broadcast::Sender<WsEvent>,
+        browser_last_input: Arc<Mutex<Option<Instant>>>,
+    ) {
         if self.is_running.swap(true, Ordering::SeqCst) {
             return; // 既に実行中
         }
@@ -114,6 +118,10 @@ impl GamepadService {
                     });
 
                 if let Some(gp) = active_gamepad {
+                    if browser_input_is_recent(&browser_last_input) {
+                        continue;
+                    }
+
                     // スティック軸 (axes): Web Gamepad API 標準規格に準拠
                     // axis 0: 左スティック X (-1.0=左, +1.0=右)
                     // axis 1: 左スティック Y (-1.0=上, +1.0=下) ※gilrsの上=正を反転してWeb規格に整合
@@ -178,6 +186,37 @@ impl GamepadService {
         } else {
             (val * 1000.0).round() / 1000.0
         }
+    }
+}
+
+fn browser_input_is_recent(last_input: &Mutex<Option<Instant>>) -> bool {
+    match last_input.lock() {
+        Ok(last_input) => last_input
+            .as_ref()
+            .is_some_and(|time| time.elapsed() < Duration::from_secs(1)),
+        Err(error) => {
+            eprintln!(
+                "[WARN] ブラウザーゲームパッド状態の確認に失敗しました: {}",
+                error
+            );
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_input_is_recent;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn browser_input_takes_priority_only_while_recent() {
+        assert!(!browser_input_is_recent(&Mutex::new(None)));
+        assert!(browser_input_is_recent(&Mutex::new(Some(Instant::now()))));
+        assert!(!browser_input_is_recent(&Mutex::new(Some(
+            Instant::now() - Duration::from_secs(2)
+        ))));
     }
 }
 

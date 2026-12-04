@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 
@@ -196,6 +196,7 @@ pub struct AppState {
     pub module_manager: ModuleManager,
     pub behavior_runner: BehaviorRunner,
     pub ws_tx: broadcast::Sender<WsEvent>,
+    pub gamepad_browser_last_input: Arc<Mutex<Option<Instant>>>,
     pub can_log_tx: broadcast::Sender<WsEvent>,
     pub rx_tx: broadcast::Sender<CanFrameEvent>,
     pub latest_can_rx: Arc<Mutex<HashMap<u32, CanFrameEvent>>>,
@@ -366,10 +367,12 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
         });
     }
 
+    let gamepad_browser_last_input = Arc::new(Mutex::new(None));
+
     // ネイティブゲームパッド監視サービスを起動 (イベント駆動のバックグラウンド取得)
     {
         let gp_service = crate::gamepad_service::GamepadService::new();
-        gp_service.start(ws_tx.clone());
+        gp_service.start(ws_tx.clone(), gamepad_browser_last_input.clone());
     }
 
     let state = AppState {
@@ -381,6 +384,7 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
         module_manager,
         behavior_runner,
         ws_tx,
+        gamepad_browser_last_input,
         can_log_tx,
         rx_tx,
         latest_can_rx,
@@ -1525,6 +1529,16 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                         mm.reset_vesc_zero(name);
                     }
                     "gamepad_input" | "gamepad_state" => {
+                        if !is_behavior_client {
+                            match state.gamepad_browser_last_input.lock() {
+                                Ok(mut last_input) => *last_input = Some(Instant::now()),
+                                Err(error) => eprintln!(
+                                    "[WARN] ブラウザーゲームパッド状態の更新に失敗しました: {}",
+                                    error
+                                ),
+                            }
+                        }
+
                         let buttons: Vec<bool> = val
                             .get("buttons")
                             .and_then(|v| v.as_array())

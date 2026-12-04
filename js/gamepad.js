@@ -27,17 +27,21 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // --- 1. Gamepad API イベントハンドリング ---
   window.addEventListener("gamepadconnected", (e) => {
-    console.log("コントローラーが接続されました:", e.gamepad.id);
-    state.gamepadIdx = e.gamepad.index;
+    handleGamepadConnected(e.gamepad);
+  });
+
+  function handleGamepadConnected(gamepad) {
+    console.log("コントローラーが接続されました:", gamepad.id);
+    state.gamepadIdx = gamepad.index;
     
     // UI表示の更新
     const icon = el.indicator.querySelector(".gamepad-icon");
     if (icon) icon.className = "fa-solid fa-gamepad gamepad-icon connected";
     
     const text = el.indicator.querySelector(".ctrl-status-text");
-    if (text) text.textContent = `Connected: ${e.gamepad.id.substring(0, 24)}...`;
+    if (text) text.textContent = `Connected: ${gamepad.id.substring(0, 24)}...`;
 
-    appendLog(`[SYSTEM] コントローラーが接続されました: ${e.gamepad.id}`, "system-msg");
+    appendLog(`[SYSTEM] コントローラーが接続されました: ${gamepad.id}`, "system-msg");
 
     // ダッシュボード表示の更新
     const dashDisconnected = document.getElementById("dashboard-gamepad-disconnected");
@@ -45,9 +49,13 @@ document.addEventListener("DOMContentLoaded", () => {
     if (dashDisconnected) dashDisconnected.style.display = "none";
     if (dashConnected) dashConnected.style.display = "flex";
 
-    // 周期（20Hz = 50ms）で WebSocket 送信＆モニター描画を行うタイマーを開始
+    // 10ms 周期で WebSocket 送信とモニター描画を行うタイマーを開始
     startGamepadPolling();
-  });
+  }
+
+  const connectedGamepad = Array.from(navigator.getGamepads?.() || [])
+    .find((gamepad) => gamepad && gamepad.connected);
+  if (connectedGamepad) handleGamepadConnected(connectedGamepad);
 
   window.addEventListener("gamepaddisconnected", (e) => {
     if (state.gamepadIdx === e.gamepad.index) {
@@ -71,6 +79,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // タイマー停止
       stopGamepadPolling();
+      sendBrowserGamepadInput([], []);
       renderDisconnectedMonitor();
     }
   });
@@ -211,22 +220,21 @@ document.addEventListener("DOMContentLoaded", () => {
     // ボタンの押し下げ状態の取得
     const buttonsData = gp.buttons.map(b => b.pressed);
 
-    // バックエンド側 (Rust gilrs) が既にネイティブ取得・配信している場合はブラウザ送信を抑制
-    // (Rust側で未検出の場合のみブラウザからフォールバック送信)
-    const backendActive = window.backendGamepadLastReceived && (Date.now() - window.backendGamepadLastReceived < 1000);
-    if (!backendActive) {
-      const mainWs = window.appWs || window.parent.appWs;
-      if (mainWs && mainWs.readyState === WebSocket.OPEN) {
-        mainWs.send(JSON.stringify({
-          type: "gamepad_input",
-          axes: axesData,
-          buttons: buttonsData
-        }));
-      }
-    }
+    sendBrowserGamepadInput(axesData, buttonsData);
 
     // 画面モニターの更新
     updateMonitorUI(axesData, buttonsData);
+  }
+
+  function sendBrowserGamepadInput(axes, buttons) {
+    const mainWs = window.appWs || window.parent.appWs;
+    if (mainWs && mainWs.readyState === WebSocket.OPEN) {
+      mainWs.send(JSON.stringify({
+        type: "gamepad_input",
+        axes,
+        buttons
+      }));
+    }
   }
 
   // グローバル公開 (Rustバックエンドからの配信値でもモニターUIをリアルタイム更新)
