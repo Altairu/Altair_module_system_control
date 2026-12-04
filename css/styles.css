@@ -1411,6 +1411,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex: 0 0 auto;
   padding: 20px 24px;
   border-bottom: 1px solid var(--border-light);
   background-color: #f8f9fa;
@@ -1440,11 +1441,24 @@ body {
 
 .code-drawer-body {
   padding: 24px;
-  flex-grow: 1;
-  height: calc(100vh - 70px);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.code-drawer-body > .group-desc,
+.code-drawer-body > .btn {
+  flex: 0 0 auto;
+}
+
+.code-preview-view {
+  flex: 1 1 0;
+  min-height: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 /* --- 19. システム送受信 CAN ログ ビュー --- */

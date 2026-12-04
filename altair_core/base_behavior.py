@@ -255,6 +255,7 @@ class GamepadState:
         self.axes = [0.0] * 8
         self.buttons = [False] * 16
         self.last_updated = 0.0
+        self._button_previous_by_reader = {}
 
     def get_button(self, index):
         # コントローラー切断や通信途絶時に最後の押下状態が残り続けないようにする
@@ -264,6 +265,13 @@ class GamepadState:
         if 0 <= index < len(buttons):
             return bool(buttons[index])
         return False
+
+    def was_pressed(self, index, reader_id):
+        current = self.get_button(index)
+        key = (reader_id, index)
+        previous = self._button_previous_by_reader.get(key)
+        self._button_previous_by_reader[key] = current
+        return previous is not None and current and not previous
 
     def get_axis(self, index):
         # 途絶時に最後のスティック値が残るとロボットが走り続けるため 0.0 を返す

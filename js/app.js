@@ -4456,32 +4456,46 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  const gamepadButtonOptions = () => [
+    ["Button A / ×", "0"],
+    ["Button B / ○", "1"],
+    ["Button X / □", "2"],
+    ["Button Y / △", "3"],
+    ["L1", "4"],
+    ["R1", "5"],
+    ["L2 (デジタル)", "6"],
+    ["R2 (デジタル)", "7"],
+    ["Share / Select", "8"],
+    ["Options / Start", "9"],
+    ["L-Stick クリック", "10"],
+    ["R-Stick クリック", "11"],
+    ["D-Pad Up", "12"],
+    ["D-Pad Down", "13"],
+    ["D-Pad Left", "14"],
+    ["D-Pad Right", "15"]
+  ];
+
   // コントローラー用カスタムブロック
   Blockly.Blocks['gamepad_button'] = {
     init: function () {
       this.appendDummyInput()
         .appendField("コントローラー ボタン")
-        .appendField(new Blockly.FieldDropdown([
-          ["Button A / ×", "0"],
-          ["Button B / ○", "1"],
-          ["Button X / □", "2"],
-          ["Button Y / △", "3"],
-          ["L1", "4"],
-          ["R1", "5"],
-          ["L2 (デジタル)", "6"],
-          ["R2 (デジタル)", "7"],
-          ["Share / Select", "8"],
-          ["Options / Start", "9"],
-          ["L-Stick クリック", "10"],
-          ["R-Stick クリック", "11"],
-          ["D-Pad Up", "12"],
-          ["D-Pad Down", "13"],
-          ["D-Pad Left", "14"],
-          ["D-Pad Right", "15"]
-        ]), "BUTTON");
+        .appendField(new Blockly.FieldDropdown(gamepadButtonOptions), "BUTTON");
       this.setOutput(true, "Boolean");
       this.setColour(290);
       this.setTooltip("ゲームコントローラーの特定のボタンが押されているか(True/False)を取得します。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['gamepad_button_pressed'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("コントローラー ボタン押下時")
+        .appendField(new Blockly.FieldDropdown(gamepadButtonOptions), "BUTTON");
+      this.setOutput(true, "Boolean");
+      this.setColour(290);
+      this.setTooltip("ボタンが離された状態から押された瞬間だけTrueになります。各ブロックが独立して押下を検出します。");
       this.setHelpUrl("");
     }
   };
@@ -4715,6 +4729,13 @@ document.addEventListener("DOMContentLoaded", () => {
   registerGenerator('gamepad_button', function (block, generator) {
     const buttonIdx = block.getFieldValue('BUTTON');
     const code = `self.gamepad.get_button(${buttonIdx})`;
+    return [code, getAtomicOrder()];
+  });
+
+  registerGenerator('gamepad_button_pressed', function (block, generator) {
+    const buttonIdx = block.getFieldValue('BUTTON');
+    const readerId = JSON.stringify(block.id);
+    const code = `self.gamepad.was_pressed(${buttonIdx}, ${readerId})`;
     return [code, getAtomicOrder()];
   });
 
@@ -5175,6 +5196,7 @@ if __name__ == '__main__':
       <category name="変数" custom="VARIABLE" colour="330"></category>
       <category name="コントローラー" colour="290">
         <block type="gamepad_button"></block>
+        <block type="gamepad_button_pressed"></block>
         <block type="gamepad_axis"></block>
         <block type="gamepad_axis_scaled">
           <field name="SCALE">1000</field>
