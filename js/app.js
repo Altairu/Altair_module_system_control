@@ -1167,8 +1167,31 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function appendTerminalLog(terminal, text, className = "") {
+    const previousLine = terminal.lastElementChild;
+    if (
+      terminal === el.behaviorTerminal &&
+      previousLine?.dataset.logText === text &&
+      previousLine.dataset.logClass === className
+    ) {
+      const repeatCount = Number(previousLine.dataset.repeatCount || 1) + 1;
+      previousLine.dataset.repeatCount = repeatCount;
+      let repeatBadge = previousLine.querySelector(".terminal-repeat-count");
+      if (!repeatBadge) {
+        repeatBadge = document.createElement("span");
+        repeatBadge.className = "terminal-repeat-count";
+        previousLine.appendChild(repeatBadge);
+      }
+      repeatBadge.textContent = ` (×${repeatCount})`;
+      terminal.scrollTop = terminal.scrollHeight;
+      return;
+    }
+
     const line = document.createElement("div");
     line.className = `terminal-line ${className}`;
+    if (terminal === el.behaviorTerminal) {
+      line.dataset.logText = text;
+      line.dataset.logClass = className;
+    }
 
     const timestamp = `[${new Date().toLocaleTimeString()}] `;
 
