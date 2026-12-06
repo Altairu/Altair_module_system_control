@@ -69,7 +69,7 @@ cargo build --release
 
 ## GitHub Actions による自動ビルドと自動アップデート
 
-* `main` ブランチへコードをプッシュするか、`v2.0.1` のようなタグをプッシュすると、`.github/workflows/release.yml` の GitHub Actions が自動的に起動します。
+* `v2.1.0` のようなタグをプッシュするか、GitHub Actions の画面から手動実行 (`workflow_dispatch`) を行うと、`.github/workflows/release.yml` が起動します。
 * GitHub Actions 上でバージョン番号の自動採番、`Cargo.toml` と `tauri.conf.json` のバージョン同期、`cargo build --release` による Windows 用 `.exe` のビルド、そして GitHub Releases への公開までがすべて自動で実行されます。
 * アプリ起動時には `self_update` クレートが GitHub リポジトリ `Altairu/Altair_module_system_control` の Releases を自動確認します。新しいバージョンが公開されている場合は左メニュー下部に更新ボタンが表示され、クリックすると最新バイナリをダウンロードして実行ファイルを自己更新します。
 
