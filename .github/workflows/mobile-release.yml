@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "リリースするタグ名 (例: mobile-v0.1.4-beta)"
+        description: "リリースするタグ名 (例: mobile-v0.1.5-beta)"
         required: true
-        default: "mobile-v0.1.4-beta"
+        default: "mobile-v0.1.5-beta"
 
 permissions:
   contents: write
