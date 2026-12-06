@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.ListAlt
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -103,6 +104,12 @@ fun MainScreen(viewModel: MainViewModel) {
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("設定") }
                 )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
+                    label = { Text("Wiki") }
+                )
             }
         }
     ) { innerPadding ->
@@ -149,6 +156,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     onDismissUpdate = viewModel::dismissUpdateDialog,
                     onInstallUpdate = { url -> viewModel.downloadAndInstallUpdate(context, url) }
                 )
+                4 -> WikiScreen()
             }
         }
     }
