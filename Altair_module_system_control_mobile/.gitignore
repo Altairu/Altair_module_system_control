@@ -10,5 +10,6 @@ captures/
 *.aab
 *.jks
 *.keystore
+!app/altair-debug.keystore
 .DS_Store
 Thumbs.db

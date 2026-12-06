@@ -13,13 +13,25 @@ android {
         applicationId = "com.altair.modulecontrol"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1-beta"
+        versionCode = 3
+        versionName = "0.1.2-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("altairDebug") {
+            storeFile = file("altair-debug.keystore")
+            storePassword = "altair123"
+            keyAlias = "altair"
+            keyPassword = "altair123"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("altairDebug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

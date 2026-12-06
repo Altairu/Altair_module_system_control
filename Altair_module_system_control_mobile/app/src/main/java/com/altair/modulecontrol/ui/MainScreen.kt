@@ -1,7 +1,13 @@
 package com.altair.modulecontrol.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cable
@@ -159,5 +165,38 @@ fun MainScreen(viewModel: MainViewModel) {
                 4 -> WikiScreen()
             }
         }
+    }
+
+    val pendingUpdate = updateResult
+    if (pendingUpdate != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUpdateDialog,
+            title = { Text("アップデート確認") },
+            text = {
+                Column {
+                    Text(pendingUpdate.message)
+                    if (pendingUpdate.releaseNotes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(pendingUpdate.releaseNotes, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                val url = pendingUpdate.apkDownloadUrl
+                if (pendingUpdate.updateAvailable && url != null) {
+                    Button(onClick = {
+                        viewModel.dismissUpdateDialog()
+                        viewModel.downloadAndInstallUpdate(context, url)
+                    }) {
+                        Text("ダウンロードして更新")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissUpdateDialog) {
+                    Text("閉じる")
+                }
+            }
+        )
     }
 }

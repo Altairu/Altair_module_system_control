@@ -100,6 +100,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        // アプリ起動時に自動でアップデートを確認する
+        checkGitHubUpdate(silentIfLatest = true)
     }
 
     override fun onCleared() {
@@ -221,10 +224,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.savePreset(_activePreset.value, config)
     }
 
-    fun checkGitHubUpdate() {
+    fun checkGitHubUpdate(silentIfLatest: Boolean = false) {
         viewModelScope.launch {
             _isCheckingUpdate.value = true
-            _updateState.value = GitHubUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            val result = GitHubUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            if (!silentIfLatest || (result.updateAvailable && result.apkDownloadUrl != null)) {
+                _updateState.value = result
+            }
             _isCheckingUpdate.value = false
         }
     }
