@@ -24,7 +24,8 @@ data class ModuleEntry(
     val baseId: String,
     val description: String = "",
     val channel: String = "",
-    val parameters: MddParameters? = null
+    val parameters: MddParameters? = null,
+    val robomas: RobomasParams? = null
 ) {
     /**
      * 16進数文字列 ("0x200" 等) を整数 CAN ID へ変換する
@@ -32,6 +33,21 @@ data class ModuleEntry(
     fun parsedBaseId(): Int {
         val cleaned = baseId.trim().removePrefix("0x").removePrefix("0X")
         return cleaned.toIntOrNull(16) ?: 0x200
+    }
+
+    /**
+     * RoboMaster のモーター ID (1..8, GM6020 は 1..7) をパースする
+     */
+    fun parsedRobomasMotorId(): Int {
+        val trimmed = baseId.trim()
+        val id = if (trimmed.startsWith("0x", ignoreCase = true)) {
+            val hexVal = trimmed.substring(2).toIntOrNull(16) ?: 1
+            if (hexVal >= 0x201) hexVal - 0x200 else hexVal
+        } else {
+            trimmed.toIntOrNull() ?: 1
+        }
+        val maxId = if (robomas?.motorModel == "gm6020") 7 else 8
+        return id.coerceIn(1, maxId)
     }
 }
 
@@ -74,8 +90,45 @@ data class MotorParams(
 )
 
 /**
- * MDD から受信するリアルタイムフィードバック状態
+ * RoboMaster モーターパラメータ設定
  */
+@Serializable
+data class RobomasParams(
+    @SerialName("motor_model")
+    val motorModel: String = "m3508", // "m3508", "m2006", "gm6020"
+    @SerialName("control_mode")
+    val controlMode: String = "current", // "current", "voltage", "speed_pid", "position_pid"
+    val direction: Int = 1,
+    @SerialName("max_output")
+    val maxOutput: Double = 10000.0,
+    @SerialName("max_speed_rpm")
+    val maxSpeedRpm: Double = 3000.0,
+    @SerialName("vel_kp")
+    val velKp: Double = 20.0,
+    @SerialName("vel_ki")
+    val velKi: Double = 0.0,
+    @SerialName("vel_kd")
+    val velKd: Double = 0.0,
+    @SerialName("pos_kp")
+    val posKp: Double = 3.0,
+    @SerialName("pos_ki")
+    val posKi: Double = 0.0,
+    @SerialName("pos_kd")
+    val posKd: Double = 0.0
+)
+
+/**
+ * RoboMaster モーターから受信するリアルタイムフィードバック状態
+ */
+data class RobomasFeedbackState(
+    val rawAngle: Int = 0,
+    val angleDeg: Double = 0.0,
+    val speedRpm: Int = 0,
+    val torqueCurrent: Int = 0,
+    val temperatureC: Int = 0,
+    val outputCmd: Int = 0,
+    val lastUpdatedMs: Long = 0L
+)
 data class MddFeedbackState(
     val limitSwitches: List<Boolean> = listOf(false, false, false, false),
     val errorCode: Int = 0,

@@ -35,6 +35,7 @@ import com.altair.modulecontrol.BuildConfig
 import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.ModulesConfig
+import com.altair.modulecontrol.model.RobomasParams
 import com.altair.modulecontrol.updater.UpdateCheckResult
 
 /**
@@ -253,11 +254,23 @@ private fun ModuleEditDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名前") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("mdd", "servo", "solenoid").forEach { t ->
-                        FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.uppercase()) })
+                    listOf("mdd", "servo", "solenoid", "robomas").forEach { t ->
+                        FilterChip(
+                            selected = type == t,
+                            onClick = {
+                                type = t
+                                if (initial == null && t == "robomas") baseId = "1"
+                            },
+                            label = { Text(if (t == "robomas") "RM" else t.uppercase()) }
+                        )
                     }
                 }
-                OutlinedTextField(value = baseId, onValueChange = { baseId = it }, label = { Text("Base ID (Hex)") }, singleLine = true)
+                OutlinedTextField(
+                    value = baseId,
+                    onValueChange = { baseId = it },
+                    label = { Text(if (type == "robomas") "モーター ID (1〜8)" else "Base ID (Hex)") },
+                    singleLine = true
+                )
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("説明") }, singleLine = true)
             }
         },
@@ -266,7 +279,17 @@ private fun ModuleEditDialog(
                 onClick = {
                     if (name.isBlank()) return@Button
                     val params = if (type == "mdd") (initial?.parameters ?: MddParameters()) else null
-                    onSave(ModuleEntry(name = name.trim(), type = type, baseId = baseId.trim(), description = description.trim(), parameters = params))
+                    val rmParams = if (type == "robomas") (initial?.robomas ?: RobomasParams()) else null
+                    onSave(
+                        ModuleEntry(
+                            name = name.trim(),
+                            type = type,
+                            baseId = baseId.trim(),
+                            description = description.trim(),
+                            parameters = params,
+                            robomas = rmParams
+                        )
+                    )
                 }
             ) {
                 Text("保存")

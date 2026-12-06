@@ -51,6 +51,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val isPaused by viewModel.isMonitorPaused.collectAsState()
     val modulesConfig by viewModel.modulesConfig.collectAsState()
     val mddFeedback by viewModel.mddFeedbackMap.collectAsState()
+    val robomasFeedback by viewModel.robomasFeedbackMap.collectAsState()
     val presets by viewModel.presets.collectAsState()
     val activePreset by viewModel.activePreset.collectAsState()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
@@ -139,10 +140,14 @@ fun MainScreen(viewModel: MainViewModel) {
                 2 -> ModuleTestScreen(
                     modules = modulesConfig.modules,
                     mddFeedbackMap = mddFeedback,
+                    robomasFeedbackMap = robomasFeedback,
                     onSendMddConfig = viewModel::sendMddConfig,
                     onSendMddTargets = viewModel::sendMddTargets,
                     onSendServoAngles = viewModel::sendServoAngles,
                     onSendSolenoidStates = viewModel::sendSolenoidStates,
+                    onSetRobomasTarget = viewModel::setRobomasTarget,
+                    onUpdateRobomasParams = viewModel::updateRobomasParams,
+                    onResetRobomasZero = viewModel::resetRobomasZero,
                     onEmergencyStop = viewModel::emergencyStop
                 )
                 3 -> SettingsScreen(

@@ -41,19 +41,25 @@ import androidx.compose.ui.unit.dp
 import com.altair.modulecontrol.model.MddFeedbackState
 import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
+import com.altair.modulecontrol.model.RobomasFeedbackState
+import com.altair.modulecontrol.model.RobomasParams
 import kotlin.math.roundToInt
 
 /**
- * MDD / Servo / Solenoid の簡易テスト操作と状態表示を行う画面
+ * MDD / Servo / Solenoid / RoboMaster の簡易テスト操作と状態表示を行う画面
  */
 @Composable
 fun ModuleTestScreen(
     modules: List<ModuleEntry>,
     mddFeedbackMap: Map<String, MddFeedbackState>,
+    robomasFeedbackMap: Map<String, RobomasFeedbackState>,
     onSendMddConfig: (ModuleEntry, MddParameters) -> Unit,
     onSendMddTargets: (ModuleEntry, List<Double>) -> Unit,
     onSendServoAngles: (ModuleEntry, List<Int>) -> Unit,
     onSendSolenoidStates: (ModuleEntry, List<Boolean>) -> Unit,
+    onSetRobomasTarget: (String, Double) -> Unit,
+    onUpdateRobomasParams: (ModuleEntry, RobomasParams) -> Unit,
+    onResetRobomasZero: (String) -> Unit,
     onEmergencyStop: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -116,6 +122,13 @@ fun ModuleTestScreen(
                 "solenoid" -> SolenoidTestPanel(
                     module = currentModule,
                     onSendStates = { onSendSolenoidStates(currentModule, it) }
+                )
+                "robomas" -> RobomasTestPanel(
+                    module = currentModule,
+                    feedback = robomasFeedbackMap[currentModule.name] ?: RobomasFeedbackState(),
+                    onSetTarget = { onSetRobomasTarget(currentModule.name, it) },
+                    onUpdateParams = { onUpdateRobomasParams(currentModule, it) },
+                    onResetZero = { onResetRobomasZero(currentModule.name) }
                 )
                 else -> Text("未対応のモジュール種別: ${currentModule.type}")
             }
@@ -389,6 +402,235 @@ private fun SolenoidTestPanel(
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun RobomasTestPanel(
+    module: ModuleEntry,
+    feedback: RobomasFeedbackState,
+    onSetTarget: (Double) -> Unit,
+    onUpdateParams: (RobomasParams) -> Unit,
+    onResetZero: () -> Unit
+) {
+    var params by remember(module) { mutableStateOf(module.robomas ?: RobomasParams()) }
+    var target by remember(module) { mutableStateOf(0.0) }
+    var showPidEditor by remember(module) { mutableStateOf(false) }
+
+    var velKpText by remember(module) { mutableStateOf(params.velKp.toString()) }
+    var velKiText by remember(module) { mutableStateOf(params.velKi.toString()) }
+    var velKdText by remember(module) { mutableStateOf(params.velKd.toString()) }
+    var posKpText by remember(module) { mutableStateOf(params.posKp.toString()) }
+    var posKiText by remember(module) { mutableStateOf(params.posKi.toString()) }
+    var posKdText by remember(module) { mutableStateOf(params.posKd.toString()) }
+    var maxOutText by remember(module) { mutableStateOf(params.maxOutput.toString()) }
+
+    val motorId = module.parsedRobomasMotorId()
+
+    // フィードバック表示カード
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("RoboMaster ID:$motorId (${params.motorModel.uppercase()})", fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = onResetZero) {
+                    Text("ゼロ点リセット")
+                }
+            }
+            Text("多回転角度: ${"%.1f".format(feedback.angleDeg)}°  (生値: ${feedback.rawAngle})")
+            Text("速度: ${feedback.speedRpm} rpm  |  電流: ${feedback.torqueCurrent}  |  温度: ${feedback.temperatureC}°C")
+            Text("出力指令値: ${feedback.outputCmd}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    // モデル・制御モード選択
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("モーターモデル", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("m3508" to "M3508", "m2006" to "M2006", "gm6020" to "GM6020").forEach { (m, label) ->
+                    FilterChip(
+                        selected = params.motorModel == m,
+                        onClick = {
+                            params = params.copy(motorModel = m)
+                            onUpdateParams(params)
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Text("制御モード", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "current" to "電流",
+                    "voltage" to "電圧",
+                    "speed_pid" to "速度PID",
+                    "position_pid" to "位置PID"
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = params.controlMode == mode,
+                        onClick = {
+                            params = params.copy(controlMode = mode)
+                            target = 0.0
+                            onSetTarget(0.0)
+                            onUpdateParams(params)
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    }
+
+    // 目標値スライダー
+    val range = when (params.controlMode) {
+        "speed_pid" -> -5000f..5000f
+        "position_pid" -> -1800f..1800f
+        else -> -10000f..10000f
+    }
+    val unitLabel = when (params.controlMode) {
+        "speed_pid" -> "rpm"
+        "position_pid" -> "deg"
+        else -> "raw"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text("目標値 [$unitLabel]: ${"%.1f".format(target)}", fontWeight = FontWeight.Bold)
+            Slider(
+                value = target.toFloat().coerceIn(range.start, range.endInclusive),
+                onValueChange = {
+                    target = (it * 10f).roundToInt() / 10.0
+                    onSetTarget(target)
+                },
+                valueRange = range
+            )
+            OutlinedButton(
+                onClick = {
+                    target = 0.0
+                    onSetTarget(0.0)
+                },
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text("0 に戻す")
+            }
+        }
+    }
+
+    // PID・出力設定
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("PID・出力設定", fontWeight = FontWeight.Bold)
+                TextButton(onClick = { showPidEditor = !showPidEditor }) {
+                    Text(if (showPidEditor) "閉じる ▲" else "開く ▼")
+                }
+            }
+
+            if (showPidEditor) {
+                Text("速度 PID", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = velKpText,
+                        onValueChange = { v -> velKpText = v; v.toDoubleOrNull()?.let { params = params.copy(velKp = it) } },
+                        label = { Text("Kp") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = velKiText,
+                        onValueChange = { v -> velKiText = v; v.toDoubleOrNull()?.let { params = params.copy(velKi = it) } },
+                        label = { Text("Ki") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = velKdText,
+                        onValueChange = { v -> velKdText = v; v.toDoubleOrNull()?.let { params = params.copy(velKd = it) } },
+                        label = { Text("Kd") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text("位置 PID", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = posKpText,
+                        onValueChange = { v -> posKpText = v; v.toDoubleOrNull()?.let { params = params.copy(posKp = it) } },
+                        label = { Text("Kp") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = posKiText,
+                        onValueChange = { v -> posKiText = v; v.toDoubleOrNull()?.let { params = params.copy(posKi = it) } },
+                        label = { Text("Ki") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = posKdText,
+                        onValueChange = { v -> posKdText = v; v.toDoubleOrNull()?.let { params = params.copy(posKd = it) } },
+                        label = { Text("Kd") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = maxOutText,
+                        onValueChange = { v -> maxOutText = v; v.toDoubleOrNull()?.let { params = params.copy(maxOutput = it) } },
+                        label = { Text("最大出力") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = params.direction >= 0,
+                        onClick = { params = params.copy(direction = 1) },
+                        label = { Text("通常 (+1)") }
+                    )
+                    FilterChip(
+                        selected = params.direction < 0,
+                        onClick = { params = params.copy(direction = -1) },
+                        label = { Text("反転 (-1)") }
+                    )
+                }
+
+                Button(onClick = { onUpdateParams(params) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("設定を保存")
                 }
             }
         }

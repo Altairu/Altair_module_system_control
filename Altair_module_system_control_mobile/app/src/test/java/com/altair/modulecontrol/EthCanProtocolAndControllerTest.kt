@@ -1,9 +1,12 @@
 package com.altair.modulecontrol
 
 import com.altair.modulecontrol.controller.ModuleController
+import com.altair.modulecontrol.controller.RobomasController
 import com.altair.modulecontrol.model.MddFeedbackState
 import com.altair.modulecontrol.model.MddParameters
+import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.MotorParams
+import com.altair.modulecontrol.model.RobomasParams
 import com.altair.modulecontrol.protocol.CanFrameEvent
 import com.altair.modulecontrol.protocol.EthCanProtocol
 import com.altair.modulecontrol.updater.GitHubUpdater
@@ -94,5 +97,41 @@ class EthCanProtocolAndControllerTest {
         assertFalse(GitHubUpdater.isNewerVersion("0.1.0-beta", "0.1.0"))
         assertFalse(GitHubUpdater.isNewerVersion("2.0.5", "2.0.5"))
         assertFalse(GitHubUpdater.isNewerVersion("2.1.0", "2.0.9"))
+    }
+
+    @Test
+    fun robomasIdsFeedbackAndAggregation() {
+        assertEquals(Triple(0x200, 0, 0x201), RobomasController.robomasCanIds("m3508", 1))
+        assertEquals(Triple(0x1FF, 0, 0x205), RobomasController.robomasCanIds("m3508", 5))
+        assertEquals(Triple(0x1FF, 0, 0x205), RobomasController.robomasCanIds("gm6020", 1))
+        assertEquals(Triple(0x2FF, 0, 0x209), RobomasController.robomasCanIds("gm6020", 5))
+
+        val rmCtrl = RobomasController()
+        val rmMod = ModuleEntry(
+            name = "RM1",
+            type = "robomas",
+            baseId = "1",
+            robomas = RobomasParams(motorModel = "m3508", controlMode = "speed_pid", velKp = 10.0)
+        )
+
+        val f1 = CanFrameEvent("RX", "can1", 0x201L, false, 8, byteArrayOf(0x1F, 0x40, 0x03, 0xE8.toByte(), 0x01, 0xF4.toByte(), 42, 0))
+        val fb1 = rmCtrl.applyFeedback(rmMod, f1)!!
+        assertEquals(8000, fb1.rawAngle)
+        assertEquals(1000, fb1.speedRpm)
+        assertEquals(42, fb1.temperatureC)
+
+        val f2 = CanFrameEvent("RX", "can1", 0x201L, false, 8, byteArrayOf(0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 42, 0))
+        val fb2 = rmCtrl.applyFeedback(rmMod, f2)!!
+        assertEquals(100, fb2.rawAngle)
+        assertEquals((8292 * 360.0) / 8192.0, fb2.angleDeg, 0.01)
+
+        rmCtrl.setTarget("RM1", 500.0)
+        val out = rmCtrl.computeOutput(rmMod, 1_000_000_000L)
+        assertEquals(5000, out)
+
+        val frames = rmCtrl.buildAggregatedFrames(listOf(rmMod), mapOf("RM1" to out))
+        val payload = frames["" to 0x200]!!
+        assertEquals(0x13.toByte(), payload[0])
+        assertEquals(0x88.toByte(), payload[1])
     }
 }

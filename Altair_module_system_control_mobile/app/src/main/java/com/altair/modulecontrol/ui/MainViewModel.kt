@@ -6,10 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.altair.modulecontrol.BuildConfig
 import com.altair.modulecontrol.controller.ModuleController
+import com.altair.modulecontrol.controller.RobomasController
 import com.altair.modulecontrol.model.MddFeedbackState
 import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.ModulesConfig
+import com.altair.modulecontrol.model.RobomasFeedbackState
+import com.altair.modulecontrol.model.RobomasParams
 import com.altair.modulecontrol.network.NetworkBinder
 import com.altair.modulecontrol.network.NetworkInterfaceInfo
 import com.altair.modulecontrol.network.NetworkMode
@@ -20,6 +23,7 @@ import com.altair.modulecontrol.repository.ConnectionSettings
 import com.altair.modulecontrol.repository.ModuleConfigRepository
 import com.altair.modulecontrol.updater.GitHubUpdater
 import com.altair.modulecontrol.updater.UpdateCheckResult
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val bridge = EthCanBridge(networkBinder)
     private val repository = ModuleConfigRepository(application)
     private val controller = ModuleController(bridge)
+    private val robomasController = RobomasController()
 
     val connectionStatus: StateFlow<CanConnectionStatus> = bridge.status
     val networkInfo: StateFlow<NetworkInterfaceInfo> = networkBinder.interfaceInfo
@@ -57,6 +62,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _mddFeedbackMap = MutableStateFlow<Map<String, MddFeedbackState>>(emptyMap())
     val mddFeedbackMap: StateFlow<Map<String, MddFeedbackState>> = _mddFeedbackMap.asStateFlow()
+
+    private val _robomasFeedbackMap = MutableStateFlow<Map<String, RobomasFeedbackState>>(emptyMap())
+    val robomasFeedbackMap: StateFlow<Map<String, RobomasFeedbackState>> = _robomasFeedbackMap.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateCheckResult?>(null)
     val updateState: StateFlow<UpdateCheckResult?> = _updateState.asStateFlow()
@@ -97,6 +105,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _mddFeedbackMap.value = map
                         }
                     }
+
+                    val robomasMods = _modulesConfig.value.modules.filter { it.type.lowercase() == "robomas" }
+                    if (robomasMods.isNotEmpty()) {
+                        val map = _robomasFeedbackMap.value.toMutableMap()
+                        var changed = false
+                        for (rm in robomasMods) {
+                            val updated = robomasController.applyFeedback(rm, frame)
+                            if (updated != null) {
+                                map[rm.name] = updated
+                                changed = true
+                            }
+                        }
+                        if (changed) {
+                            _robomasFeedbackMap.value = map
+                        }
+                    }
+                }
+            }
+        }
+
+        // RoboMaster 50Hz 制御ループ
+        viewModelScope.launch {
+            while (true) {
+                delay(20)
+                if (!connectionStatus.value.isConnected) continue
+                val robomasMods = _modulesConfig.value.modules.filter { it.type.lowercase() == "robomas" }
+                if (robomasMods.isEmpty()) continue
+
+                val nowNs = System.nanoTime()
+                val outputs = mutableMapOf<String, Int>()
+                val fbMap = _robomasFeedbackMap.value.toMutableMap()
+                for (rm in robomasMods) {
+                    val out = robomasController.computeOutput(rm, nowNs)
+                    outputs[rm.name] = out
+                    fbMap[rm.name] = (fbMap[rm.name] ?: RobomasFeedbackState()).copy(outputCmd = out)
+                }
+                _robomasFeedbackMap.value = fbMap
+
+                val frames = robomasController.buildAggregatedFrames(robomasMods, outputs)
+                for ((key, payload) in frames) {
+                    bridge.sendCanFrame(key.second, payload, key.first, isConfigFrame = false)
                 }
             }
         }
@@ -171,7 +220,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun emergencyStop() {
         controller.emergencyStop(_modulesConfig.value.modules)
-        _uiMessage.value = "非常停止: 全 MDD の目標値を 0 に送信しました"
+        robomasController.emergencyStop()
+        _uiMessage.value = "非常停止: 全 MDD / RoboMaster の目標値を 0 に送信しました"
+    }
+
+    fun setRobomasTarget(moduleName: String, target: Double) {
+        robomasController.setTarget(moduleName, target)
+    }
+
+    fun resetRobomasZero(moduleName: String) {
+        val updated = robomasController.resetZero(moduleName)
+        val map = _robomasFeedbackMap.value.toMutableMap()
+        map[moduleName] = updated
+        _robomasFeedbackMap.value = map
+    }
+
+    fun updateRobomasParams(module: ModuleEntry, params: RobomasParams) {
+        val updatedModules = _modulesConfig.value.modules.map {
+            if (it.name == module.name) it.copy(robomas = params) else it
+        }
+        saveCurrentConfig(_modulesConfig.value.copy(modules = updatedModules))
+        _uiMessage.value = "${module.name} の RoboMaster 設定を保存しました"
     }
 
     fun selectPreset(name: String) {
