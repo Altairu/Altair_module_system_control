@@ -97,6 +97,14 @@ class EthCanProtocolAndControllerTest {
         assertFalse(GitHubUpdater.isNewerVersion("0.1.0-beta", "0.1.0"))
         assertFalse(GitHubUpdater.isNewerVersion("2.0.5", "2.0.5"))
         assertFalse(GitHubUpdater.isNewerVersion("2.1.0", "2.0.9"))
+
+        val sampleAtom = """
+            <feed>
+              <entry><link rel="alternate" href="https://github.com/Altairu/Altair_module_system_control/releases/tag/v2.0.61"/></entry>
+              <entry><link rel="alternate" href="https://github.com/Altairu/Altair_module_system_control/releases/tag/mobile-v0.1.3-beta"/></entry>
+            </feed>
+        """.trimIndent()
+        assertEquals("mobile-v0.1.3-beta", GitHubUpdater.parseLatestMobileTagFromAtom(sampleAtom))
     }
 
     @Test

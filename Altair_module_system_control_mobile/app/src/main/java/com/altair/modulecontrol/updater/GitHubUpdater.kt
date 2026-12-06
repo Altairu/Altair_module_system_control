@@ -40,6 +40,8 @@ data class UpdateCheckResult(
 object GitHubUpdater {
     private const val RELEASES_URL =
         "https://api.github.com/repos/Altairu/Altair_module_system_control/releases"
+    private const val ATOM_URL =
+        "https://github.com/Altairu/Altair_module_system_control/releases.atom"
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -86,14 +88,7 @@ object GitHubUpdater {
 
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    return@withContext UpdateCheckResult(
-                        currentVersion = currentVersion,
-                        latestVersion = currentVersion,
-                        updateAvailable = false,
-                        releaseNotes = "",
-                        apkDownloadUrl = null,
-                        message = "GitHub API エラー (HTTP $code)"
-                    )
+                    return@withContext checkViaAtomFeed(currentVersion)
                 }
 
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
@@ -148,16 +143,73 @@ object GitHubUpdater {
                     message = msg
                 )
             } catch (e: Exception) {
-                UpdateCheckResult(
+                checkViaAtomFeed(currentVersion)
+            }
+        }
+
+    /**
+     * Atom フィード XML から最新の mobile-v* タグを抽出する
+     */
+    fun parseLatestMobileTagFromAtom(atomXml: String): String? {
+        val regex = Regex("releases/tag/(mobile-v[^\"'<\\s]+)")
+        return regex.find(atomXml)?.groupValues?.getOrNull(1)
+    }
+
+    private fun checkViaAtomFeed(currentVersion: String): UpdateCheckResult {
+        return try {
+            val conn = (URL(ATOM_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "AltairModuleControl-Android")
+            }
+            if (conn.responseCode !in 200..299) {
+                return UpdateCheckResult(
                     currentVersion = currentVersion,
                     latestVersion = currentVersion,
                     updateAvailable = false,
                     releaseNotes = "",
                     apkDownloadUrl = null,
-                    message = "アップデート確認失敗: ${e.message ?: e.javaClass.simpleName}"
+                    message = "アップデート確認エラー (HTTP ${conn.responseCode})"
                 )
             }
+            val xml = conn.inputStream.bufferedReader().use { it.readText() }
+            val latestTag = parseLatestMobileTagFromAtom(xml)
+                ?: return UpdateCheckResult(
+                    currentVersion = currentVersion,
+                    latestVersion = currentVersion,
+                    updateAvailable = false,
+                    releaseNotes = "",
+                    apkDownloadUrl = null,
+                    message = "モバイル版のリリースが見つかりませんでした。"
+                )
+
+            val available = isNewerVersion(currentVersion, latestTag)
+            val apkUrl =
+                "https://github.com/Altairu/Altair_module_system_control/releases/download/$latestTag/Altair_module_system_control_mobile-$latestTag.apk"
+            UpdateCheckResult(
+                currentVersion = currentVersion,
+                latestVersion = latestTag.removePrefix("mobile-v"),
+                updateAvailable = available,
+                releaseNotes = "",
+                apkDownloadUrl = apkUrl,
+                message = if (available) {
+                    "新しいバージョン $latestTag が利用可能です (現在: v$currentVersion)。"
+                } else {
+                    "最新バージョン (v$currentVersion) を使用しています。"
+                }
+            )
+        } catch (e: Exception) {
+            UpdateCheckResult(
+                currentVersion = currentVersion,
+                latestVersion = currentVersion,
+                updateAvailable = false,
+                releaseNotes = "",
+                apkDownloadUrl = null,
+                message = "アップデート確認失敗: ${e.message ?: e.javaClass.simpleName}"
+            )
         }
+    }
 
     /**
      * APK をダウンロードしてシステムインストーラーを起動する

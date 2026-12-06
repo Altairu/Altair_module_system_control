@@ -74,13 +74,21 @@ pub fn check_github_update() -> UpdateCheckResult {
                 }
             }
         }
-        Err(e) => UpdateCheckResult {
-            current_version: current.clone(),
-            latest_version: current,
-            update_available: false,
-            release_notes: String::new(),
-            message: format!("アップデート確認スキップ: {}", e),
-        },
+        Err(e) => {
+            let err_str = e.to_string();
+            let msg = if err_str.contains("403") {
+                "GitHub API の回数制限により自動確認をスキップしました。しばらく時間を置いてから再確認してください。".to_string()
+            } else {
+                format!("アップデート確認スキップ: {}", err_str)
+            };
+            UpdateCheckResult {
+                current_version: current.clone(),
+                latest_version: current,
+                update_available: false,
+                release_notes: String::new(),
+                message: msg,
+            }
+        }
     }
 }
 

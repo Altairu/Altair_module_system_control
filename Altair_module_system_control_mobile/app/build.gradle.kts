@@ -13,8 +13,8 @@ android {
         applicationId = "com.altair.modulecontrol"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3-beta"
+        versionCode = 5
+        versionName = "0.1.4-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
