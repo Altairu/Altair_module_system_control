@@ -108,3 +108,21 @@ cargo build --release
 * Dashboard 画面で各モジュールの制御モードや PID ゲインを設定します。
 * 左パネルの Send Params & Start ボタンを押すと、各モジュールへパラメータと制御モードが送信され、制御ループが開始されます。
 * 各モジュールカード上部の UI操作送信 トグルをONにすると、スライダーやボタンの操作がリアルタイムにハードウェアへ送信されます。
+
+## モバイル版 (Android アプリ / Beta)
+
+`Altair_module_system_control_mobile` ディレクトリに、Android 8.0 以上向けのネイティブアプリ (`v0.1.0-beta`) を収録しています。バージョンは PC 版とは別に管理されています。
+
+* Wi-Fi ルーター経由、および USB Type-C イーサネットアダプター経由での CAN to イーサネット接続に対応しています（インターネット非接続のローカルネットワークでもモバイルデータ通信へ切り替わらないよう対象インターフェースへソケットを明示バインドします）。
+* リアルタイム CAN バスモニター（ID / チャンネルフィルタ、任意フレーム単発送信）を備えています。
+* MDD（PID ゲイン・車輪径・回転方向設定、非常停止含む）、Servo 6ch、Solenoid 12ch の簡易テストとプリセット保存を行えます。
+* GitHub Releases の `.apk` アセットを利用したアプリ内アップデート確認・インストールに対応しています。
+
+デバッグ APK をビルドする場合は、`Altair_module_system_control_mobile` で以下を実行します。
+
+```powershell
+.\gradlew.bat assembleDebug
+```
+
+ビルドされた APK は `Altair_module_system_control_mobile\app\build\outputs\apk\debug\app-debug.apk` に出力されます。
+

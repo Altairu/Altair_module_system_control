@@ -1,0 +1,77 @@
+name: Build and Release Android Mobile App
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Altair_module_system_control_mobile/**"
+      - ".github/workflows/mobile-release.yml"
+    tags:
+      - "mobile-v*"
+  pull_request:
+    paths:
+      - "Altair_module_system_control_mobile/**"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "リリースするタグ名 (例: mobile-v0.1.0-beta)"
+        required: true
+        default: "mobile-v0.1.0-beta"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x Altair_module_system_control_mobile/gradlew
+
+      - name: Run unit tests and build Debug APK
+        working-directory: Altair_module_system_control_mobile
+        run: ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: altair-module-control-mobile-apk
+          path: Altair_module_system_control_mobile/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Prepare Release Tag and APK
+        if: startsWith(github.ref, 'refs/tags/mobile-v') || github.event_name == 'workflow_dispatch'
+        id: rel
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if echo "$TAG" | grep -qiE "beta|alpha"; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          cp Altair_module_system_control_mobile/app/build/outputs/apk/debug/app-debug.apk "Altair_module_system_control_mobile-${TAG}.apk"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/mobile-v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: "Altair Module Control Mobile (${{ steps.rel.outputs.tag }})"
+          prerelease: ${{ steps.rel.outputs.prerelease }}
+          files: "Altair_module_system_control_mobile-${{ steps.rel.outputs.tag }}.apk"
+          generate_release_notes: true

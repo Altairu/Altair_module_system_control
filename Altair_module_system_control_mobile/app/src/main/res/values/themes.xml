@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AltairModuleControl" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.AltairModuleControl.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#0F172A</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/app_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.AltairModuleControl</item>
+    </style>
+</resources>

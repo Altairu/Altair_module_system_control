@@ -7,6 +7,8 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "Altair_module_system_control_mobile/**"
+      - ".github/workflows/mobile-release.yml"
     tags:
       - "v*"
   workflow_dispatch:

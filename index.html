@@ -55,6 +55,9 @@
         <a href="#" class="menu-item" data-target="view-sken-docs" id="link-sidebar-sken-docs" title="Sken 技術資料をアプリ内で開く">
           <i class="fa-solid fa-book-open"></i> Sken 技術資料
         </a>
+        <a href="#" class="menu-item" data-target="view-mobile-guide" id="link-sidebar-mobile-guide" title="Android モバイル版の案内">
+          <i class="fa-solid fa-mobile-screen-button"></i> Mobile App (Beta)
+        </a>
       </nav>
 
       <div class="sidebar-footer" style="display: flex; flex-direction: column; gap: 8px;">
@@ -905,6 +908,41 @@
               <span id="sken-docs-status-text">Sken 技術資料を読み込み中です...</span>
             </div>
             <iframe id="sken-docs-iframe" class="sken-docs-iframe" title="Sken 技術資料"></iframe>
+          </div>
+        </div>
+      </section>
+
+      <!-- ビュー: Mobile App 案内 -->
+      <section id="view-mobile-guide" class="content-view">
+        <div class="glass-card" style="padding: 24px; max-width: 840px; display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div>
+              <h2 style="margin: 0; font-size: 20px;">Altair Module Control Mobile (Beta)</h2>
+              <p style="margin: 4px 0 0; color: var(--text-muted); font-size: 13px;">
+                Android 8.0 以上対応 / モバイル版バージョン: v0.1.0-beta（PC版とは別管理）
+              </p>
+            </div>
+            <a href="https://github.com/Altairu/Altair_module_system_control/releases" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration: none;">
+              <i class="fa-solid fa-cloud-arrow-down"></i> GitHub Releases を開く
+            </a>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-light, #e0e0e0); padding-top: 14px;">
+            <h3 style="margin: 0 0 8px; font-size: 15px;">主な機能</h3>
+            <ul style="margin: 0; padding-left: 20px; line-height: 1.7; font-size: 14px;">
+              <li>Wi-Fi ルーター経由、および USB Type-C イーサネットアダプター経由での CAN to イーサネット接続</li>
+              <li>リアルタイム CAN バスモニター（ID / チャンネルフィルタ、任意フレーム単発送信）</li>
+              <li>MDD（PID ゲイン・車輪径・回転方向設定、非常停止）、Servo 6ch、Solenoid 12ch の簡易テスト</li>
+              <li>モジュール構成プリセットの保存・切替と、GitHub Releases からの APK アプリ内アップデート</li>
+            </ul>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-light, #e0e0e0); padding-top: 14px;">
+            <h3 style="margin: 0 0 8px; font-size: 15px;">接続のヒント</h3>
+            <ul style="margin: 0; padding-left: 20px; line-height: 1.7; font-size: 14px;">
+              <li><strong>Wi-Fi 接続</strong>: CAN to イーサネット基板と同じルーターへスマホを接続し、ターゲット IP（例: <code>192.168.2.123</code>）とポート <code>5000</code> を指定して接続します。</li>
+              <li><strong>USB-C イーサネット直結</strong>: ルーターを介さず直結する場合は、Android の「設定 &gt; ネットワークとインターネット &gt; イーサネット」から同じサブネットの固定 IP（例: <code>192.168.2.10</code>）を設定してください。</li>
+            </ul>
           </div>
         </div>
       </section>
