@@ -109,6 +109,24 @@ document.addEventListener("DOMContentLoaded", () => {
     modalModuleDesc: document.getElementById("modal-module-desc"),
   };
 
+  // モバイル版案内画面の「GitHub Releases を開く」ボタン
+  const btnOpenMobileReleases = document.getElementById("btn-open-mobile-releases");
+  if (btnOpenMobileReleases) {
+    btnOpenMobileReleases.addEventListener("click", async () => {
+      try {
+        await fetch("/api/open_external_url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: "https://github.com/Altairu/Altair_module_system_control/releases",
+          }),
+        });
+      } catch (e) {
+        console.error("外部ブラウザ起動エラー:", e);
+      }
+    });
+  }
+
   // Blocklyワークスペース参照（タブ表示時の再レイアウトに使用）
   let blocklyWorkspace = null;
 

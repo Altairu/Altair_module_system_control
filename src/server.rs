@@ -423,6 +423,7 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
         .route("/api/config/update", post(api_update_config))
         .route("/api/update/check", get(api_update_check))
         .route("/api/update/apply", post(api_update_apply))
+        .route("/api/open_external_url", post(api_open_external_url))
         .route("/api/system/restart", post(api_system_restart))
         .route("/api/system/uninstall", post(api_uninstall))
         .route("/api/system/emergency_stop", post(api_system_emergency_stop))
@@ -1570,6 +1571,37 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
     // 最後に送られた目標値が制御ループで送り続けられてロボットが暴走しないよう目標値をゼロにする
     if is_behavior_client {
         mm.stop_modules_keep_running();
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct OpenExternalUrlReq {
+    url: String,
+}
+
+/// 外部ブラウザで https URL を開く
+async fn api_open_external_url(Json(req): Json<OpenExternalUrlReq>) -> impl IntoResponse {
+    if !req.url.starts_with("https://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": "https:// で始まるURLのみ指定できます" })),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    let res = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &req.url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open").arg(&req.url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(&req.url).spawn();
+
+    match res {
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "message": format!("ブラウザ起動エラー: {}", e) })),
+        ),
     }
 }
 
