@@ -498,25 +498,44 @@ document.addEventListener("DOMContentLoaded", () => {
     const tbody = document.getElementById("can-watch-tbody");
     if (!tbody) return;
     if (canWatchState.rules.length === 0) {
-      tbody.innerHTML = `<tr class="can-empty-row"><td colspan="5">監視ルールを追加すると、受信フレームを数値変換して表示します。</td></tr>`;
+      if (canWatchState.lastRenderedKey !== "__empty__") {
+        canWatchState.lastRenderedKey = "__empty__";
+        tbody.innerHTML = `<tr class="can-empty-row"><td colspan="5">監視ルールを追加すると、受信フレームを数値変換して表示します。</td></tr>`;
+      }
       return;
     }
-    tbody.innerHTML = canWatchState.rules.map((r, idx) => {
-      const idHex = `0x${r.idNum.toString(16).toUpperCase().padStart(3, "0")}`;
+    const rulesKey = JSON.stringify(canWatchState.rules);
+    if (canWatchState.lastRenderedKey !== rulesKey) {
+      canWatchState.lastRenderedKey = rulesKey;
+      tbody.innerHTML = canWatchState.rules.map((r, idx) => {
+        const idHex = `0x${r.idNum.toString(16).toUpperCase().padStart(3, "0")}`;
+        const bytes = canWatchState.latestRx.get(r.idNum);
+        const valStr = bytes ? decodeCanBytesBySpec(bytes, r.offset, r.dtype, r.scale) : null;
+        const disp = valStr !== null ? `${valStr}${r.unit ? " " + escapeHtmlSimple(r.unit) : ""}` : "未受信";
+        return `
+          <tr>
+            <td style="font-weight:600;">${escapeHtmlSimple(r.name)}</td>
+            <td><span class="can-id-badge">${idHex}</span></td>
+            <td style="font-size:11px; color:var(--text-muted);">byte[${r.offset}] ${escapeHtmlSimple(r.dtype)} ×${r.scale}</td>
+            <td class="can-watch-val" data-idx="${idx}" style="text-align:right; font-family:'Consolas', monospace; font-weight:600;">${disp}</td>
+            <td style="text-align:center;">
+              <button type="button" class="btn btn-secondary btn-xs btn-del-can-watch" data-idx="${idx}" title="削除" style="padding:2px 6px;">&times;</button>
+            </td>
+          </tr>`;
+      }).join("");
+      return;
+    }
+
+    // ルール構成が変わっていない場合は値セルの textContent のみを更新し、削除ボタンの DOM を保持する
+    const valCells = tbody.querySelectorAll(".can-watch-val");
+    valCells.forEach((cell) => {
+      const idx = parseInt(cell.getAttribute("data-idx"), 10);
+      const r = canWatchState.rules[idx];
+      if (!r) return;
       const bytes = canWatchState.latestRx.get(r.idNum);
       const valStr = bytes ? decodeCanBytesBySpec(bytes, r.offset, r.dtype, r.scale) : null;
-      const disp = valStr !== null ? `${valStr}${r.unit ? " " + escapeHtmlSimple(r.unit) : ""}` : "未受信";
-      return `
-        <tr>
-          <td style="font-weight:600;">${escapeHtmlSimple(r.name)}</td>
-          <td><span class="can-id-badge">${idHex}</span></td>
-          <td style="font-size:11px; color:var(--text-muted);">byte[${r.offset}] ${escapeHtmlSimple(r.dtype)} ×${r.scale}</td>
-          <td style="text-align:right; font-family:'Consolas', monospace; font-weight:600;">${disp}</td>
-          <td style="text-align:center;">
-            <button type="button" class="btn btn-secondary btn-xs btn-del-can-watch" data-idx="${idx}" title="削除" style="padding:2px 6px;">&times;</button>
-          </td>
-        </tr>`;
-    }).join("");
+      cell.textContent = valStr !== null ? `${valStr}${r.unit ? " " + r.unit : ""}` : "未受信";
+    });
   }
 
   function parseRobomasCanIds(mod) {
