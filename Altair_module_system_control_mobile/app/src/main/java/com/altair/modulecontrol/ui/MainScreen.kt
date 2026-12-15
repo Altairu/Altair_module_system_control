@@ -52,6 +52,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val modulesConfig by viewModel.modulesConfig.collectAsState()
     val mddFeedback by viewModel.mddFeedbackMap.collectAsState()
     val robomasFeedback by viewModel.robomasFeedbackMap.collectAsState()
+    val robostrideFeedback by viewModel.robostrideFeedbackMap.collectAsState()
     val presets by viewModel.presets.collectAsState()
     val activePreset by viewModel.activePreset.collectAsState()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
@@ -141,6 +142,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     modules = modulesConfig.modules,
                     mddFeedbackMap = mddFeedback,
                     robomasFeedbackMap = robomasFeedback,
+                    robostrideFeedbackMap = robostrideFeedback,
                     onSendMddConfig = viewModel::sendMddConfig,
                     onSendMddTargets = viewModel::sendMddTargets,
                     onSendServoAngles = viewModel::sendServoAngles,
@@ -148,6 +150,9 @@ fun MainScreen(viewModel: MainViewModel) {
                     onSetRobomasTarget = viewModel::setRobomasTarget,
                     onUpdateRobomasParams = viewModel::updateRobomasParams,
                     onResetRobomasZero = viewModel::resetRobomasZero,
+                    onSetRobostrideCommand = viewModel::setRobostrideCommand,
+                    onUpdateRobostrideParams = viewModel::updateRobostrideParams,
+                    onResetRobostrideZero = viewModel::resetRobostrideZero,
                     onEmergencyStop = viewModel::emergencyStop
                 )
                 3 -> SettingsScreen(

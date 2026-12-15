@@ -7,12 +7,15 @@ import androidx.lifecycle.viewModelScope
 import com.altair.modulecontrol.BuildConfig
 import com.altair.modulecontrol.controller.ModuleController
 import com.altair.modulecontrol.controller.RobomasController
+import com.altair.modulecontrol.controller.RobStrideController
 import com.altair.modulecontrol.model.MddFeedbackState
 import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.ModulesConfig
 import com.altair.modulecontrol.model.RobomasFeedbackState
 import com.altair.modulecontrol.model.RobomasParams
+import com.altair.modulecontrol.model.RobStrideFeedbackState
+import com.altair.modulecontrol.model.RobStrideParams
 import com.altair.modulecontrol.network.NetworkBinder
 import com.altair.modulecontrol.network.NetworkInterfaceInfo
 import com.altair.modulecontrol.network.NetworkMode
@@ -38,6 +41,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ModuleConfigRepository(application)
     private val controller = ModuleController(bridge)
     private val robomasController = RobomasController()
+    private val robostrideController = RobStrideController()
+    private val robostrideActiveRunMode = mutableMapOf<String, Int>()
 
     val connectionStatus: StateFlow<CanConnectionStatus> = bridge.status
     val networkInfo: StateFlow<NetworkInterfaceInfo> = networkBinder.interfaceInfo
@@ -65,6 +70,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _robomasFeedbackMap = MutableStateFlow<Map<String, RobomasFeedbackState>>(emptyMap())
     val robomasFeedbackMap: StateFlow<Map<String, RobomasFeedbackState>> = _robomasFeedbackMap.asStateFlow()
+
+    private val _robostrideFeedbackMap = MutableStateFlow<Map<String, RobStrideFeedbackState>>(emptyMap())
+    val robostrideFeedbackMap: StateFlow<Map<String, RobStrideFeedbackState>> = _robostrideFeedbackMap.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateCheckResult?>(null)
     val updateState: StateFlow<UpdateCheckResult?> = _updateState.asStateFlow()
@@ -119,6 +127,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (changed) {
                             _robomasFeedbackMap.value = map
+                        }
+                    }
+                } else if (frame.direction == "RX" && frame.isExtended) {
+                    val rsMods = _modulesConfig.value.modules.filter { it.type.lowercase() == "robostride" }
+                    if (rsMods.isNotEmpty()) {
+                        val map = _robostrideFeedbackMap.value.toMutableMap()
+                        var changed = false
+                        for (rs in rsMods) {
+                            val updated = robostrideController.applyFeedback(rs, frame)
+                            if (updated != null) {
+                                map[rs.name] = updated
+                                changed = true
+                            }
+                        }
+                        if (changed) {
+                            _robostrideFeedbackMap.value = map
                         }
                     }
                 }
@@ -221,7 +245,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun emergencyStop() {
         controller.emergencyStop(_modulesConfig.value.modules)
         robomasController.emergencyStop()
-        _uiMessage.value = "非常停止: 全 MDD / RoboMaster の目標値を 0 に送信しました"
+        _modulesConfig.value.modules
+            .filter { it.type.lowercase() == "robostride" }
+            .forEach { setRobostrideCommand(it, 0.0, enable = false) }
+        _uiMessage.value = "非常停止: 全 MDD / RoboMaster / RobStride の目標値を 0 に送信しました"
     }
 
     fun setRobomasTarget(moduleName: String, target: Double) {
@@ -241,6 +268,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         saveCurrentConfig(_modulesConfig.value.copy(modules = updatedModules))
         _uiMessage.value = "${module.name} の RoboMaster 設定を保存しました"
+    }
+
+    fun setRobostrideCommand(
+        module: ModuleEntry,
+        target: Double,
+        modeOverride: String? = null,
+        enable: Boolean = true
+    ) {
+        val motorId = module.parsedRobostrideMotorId()
+        val model = module.robostride?.motorModel ?: "rs01"
+        if (!enable) {
+            val (cidIq, dataIq) = RobStrideController.encodeParamF32(motorId, RobStrideController.IDX_IQ_REF, 0f)
+            bridge.sendExtendedFrame(cidIq, dataIq, module.channel)
+            val (cidStop, dataStop) = RobStrideController.encodeStop(motorId)
+            bridge.sendExtendedFrame(cidStop, dataStop, module.channel)
+            robostrideActiveRunMode.remove(module.name)
+            return
+        }
+
+        val activeMode = (modeOverride ?: module.robostride?.controlMode ?: "speed").lowercase()
+        val runMode = RobStrideController.runModeValue(activeMode)
+        if (robostrideActiveRunMode[module.name] != runMode) {
+            val (vMax, _, iMax) = RobStrideController.getLimits(model)
+            val (cidRm, dataRm) = RobStrideController.encodeParamU8(motorId, RobStrideController.IDX_RUN_MODE, runMode)
+            bridge.sendExtendedFrame(cidRm, dataRm, module.channel)
+            val (cidSpd, dataSpd) = RobStrideController.encodeParamF32(motorId, RobStrideController.IDX_LIMIT_SPD, vMax.toFloat())
+            bridge.sendExtendedFrame(cidSpd, dataSpd, module.channel)
+            val (cidCur, dataCur) = RobStrideController.encodeParamF32(motorId, RobStrideController.IDX_LIMIT_CUR, iMax.toFloat())
+            bridge.sendExtendedFrame(cidCur, dataCur, module.channel)
+            val (cidEn, dataEn) = RobStrideController.encodeEnable(motorId)
+            bridge.sendExtendedFrame(cidEn, dataEn, module.channel)
+            robostrideActiveRunMode[module.name] = runMode
+        }
+
+        when (activeMode) {
+            "mit" -> {
+                val (cid, data) = RobStrideController.encodeMit(
+                    motorId = motorId,
+                    model = model,
+                    posRad = Math.toRadians(target),
+                    velRadS = 0.0,
+                    kp = 20.0,
+                    kd = 1.0,
+                    torqueNm = 0.0
+                )
+                bridge.sendExtendedFrame(cid, data, module.channel)
+            }
+            "position" -> {
+                val (cid, data) = RobStrideController.encodeParamF32(
+                    motorId,
+                    RobStrideController.IDX_LOC_REF,
+                    Math.toRadians(target).toFloat()
+                )
+                bridge.sendExtendedFrame(cid, data, module.channel)
+            }
+            "speed" -> {
+                val radS = target * (2.0 * Math.PI / 60.0)
+                val (cid, data) = RobStrideController.encodeParamF32(
+                    motorId,
+                    RobStrideController.IDX_SPD_REF,
+                    radS.toFloat()
+                )
+                bridge.sendExtendedFrame(cid, data, module.channel)
+            }
+            "current" -> {
+                val (cid, data) = RobStrideController.encodeParamF32(
+                    motorId,
+                    RobStrideController.IDX_IQ_REF,
+                    target.toFloat()
+                )
+                bridge.sendExtendedFrame(cid, data, module.channel)
+            }
+        }
+    }
+
+    fun resetRobostrideZero(module: ModuleEntry) {
+        val (cid, data) = RobStrideController.encodeZero(module.parsedRobostrideMotorId())
+        bridge.sendExtendedFrame(cid, data, module.channel)
+    }
+
+    fun updateRobostrideParams(module: ModuleEntry, params: RobStrideParams) {
+        val updatedModules = _modulesConfig.value.modules.map {
+            if (it.name == module.name) it.copy(robostride = params) else it
+        }
+        saveCurrentConfig(_modulesConfig.value.copy(modules = updatedModules))
+        _uiMessage.value = "${module.name} の RobStride 設定を保存しました"
     }
 
     fun selectPreset(name: String) {

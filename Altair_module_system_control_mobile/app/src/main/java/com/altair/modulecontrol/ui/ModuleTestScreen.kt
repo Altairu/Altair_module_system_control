@@ -43,6 +43,8 @@ import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.RobomasFeedbackState
 import com.altair.modulecontrol.model.RobomasParams
+import com.altair.modulecontrol.model.RobStrideFeedbackState
+import com.altair.modulecontrol.model.RobStrideParams
 import kotlin.math.roundToInt
 
 /**
@@ -53,6 +55,7 @@ fun ModuleTestScreen(
     modules: List<ModuleEntry>,
     mddFeedbackMap: Map<String, MddFeedbackState>,
     robomasFeedbackMap: Map<String, RobomasFeedbackState>,
+    robostrideFeedbackMap: Map<String, RobStrideFeedbackState>,
     onSendMddConfig: (ModuleEntry, MddParameters) -> Unit,
     onSendMddTargets: (ModuleEntry, List<Double>) -> Unit,
     onSendServoAngles: (ModuleEntry, List<Int>) -> Unit,
@@ -60,6 +63,9 @@ fun ModuleTestScreen(
     onSetRobomasTarget: (String, Double) -> Unit,
     onUpdateRobomasParams: (ModuleEntry, RobomasParams) -> Unit,
     onResetRobomasZero: (String) -> Unit,
+    onSetRobostrideCommand: (ModuleEntry, Double, String?, Boolean) -> Unit,
+    onUpdateRobostrideParams: (ModuleEntry, RobStrideParams) -> Unit,
+    onResetRobostrideZero: (ModuleEntry) -> Unit,
     onEmergencyStop: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -129,6 +135,15 @@ fun ModuleTestScreen(
                     onSetTarget = { onSetRobomasTarget(currentModule.name, it) },
                     onUpdateParams = { onUpdateRobomasParams(currentModule, it) },
                     onResetZero = { onResetRobomasZero(currentModule.name) }
+                )
+                "robostride" -> RobostrideTestPanel(
+                    module = currentModule,
+                    feedback = robostrideFeedbackMap[currentModule.name] ?: RobStrideFeedbackState(),
+                    onSendCommand = { target, mode, enable ->
+                        onSetRobostrideCommand(currentModule, target, mode, enable)
+                    },
+                    onUpdateParams = { onUpdateRobostrideParams(currentModule, it) },
+                    onResetZero = { onResetRobostrideZero(currentModule) }
                 )
                 else -> Text("未対応のモジュール種別: ${currentModule.type}")
             }
@@ -632,6 +647,109 @@ private fun RobomasTestPanel(
                 Button(onClick = { onUpdateParams(params) }, modifier = Modifier.fillMaxWidth()) {
                     Text("設定を保存")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RobostrideTestPanel(
+    module: ModuleEntry,
+    feedback: RobStrideFeedbackState,
+    onSendCommand: (Double, String?, Boolean) -> Unit,
+    onUpdateParams: (RobStrideParams) -> Unit,
+    onResetZero: () -> Unit
+) {
+    val rs = module.robostride ?: RobStrideParams()
+    var model by remember(module.name, rs.motorModel) { mutableStateOf(rs.motorModel) }
+    var mode by remember(module.name, rs.controlMode) { mutableStateOf(rs.controlMode) }
+    var targetValue by remember(module.name, mode) { mutableStateOf(0f) }
+
+    val (minVal, maxVal, unitLabel) = when (mode) {
+        "position", "mit" -> Triple(-720f, 720f, "deg")
+        "current" -> Triple(-20f, 20f, "A")
+        else -> Triple(-300f, 300f, "rpm")
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${module.name} (RobStride / ID: ${module.baseId})", fontWeight = FontWeight.Bold)
+
+            // 型番選択
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("rs00", "rs01", "rs02", "rs03", "rs04", "rs05", "rs06").forEach { m ->
+                    FilterChip(
+                        selected = model == m,
+                        onClick = {
+                            model = m
+                            onUpdateParams(rs.copy(motorModel = m, controlMode = mode))
+                        },
+                        label = { Text(m.uppercase()) }
+                    )
+                }
+            }
+
+            // 制御モード選択
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("speed" to "速度", "position" to "位置", "current" to "電流", "mit" to "MIT").forEach { (m, label) ->
+                    FilterChip(
+                        selected = mode == m,
+                        onClick = {
+                            mode = m
+                            targetValue = 0f
+                            onUpdateParams(rs.copy(motorModel = model, controlMode = m))
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            // 目標値スライダー
+            Text("目標値: ${"%.1f".format(targetValue)} $unitLabel", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = targetValue.coerceIn(minVal, maxVal),
+                onValueChange = {
+                    targetValue = it
+                    onSendCommand(it.toDouble(), mode, true)
+                },
+                valueRange = minVal..maxVal
+            )
+
+            // ゼロ点設定・停止ボタン
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onResetZero,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("ゼロ点設定")
+                }
+                Button(
+                    onClick = {
+                        targetValue = 0f
+                        onSendCommand(0.0, mode, false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("停止")
+                }
+            }
+
+            // フィードバック表示
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "状態: ${if (feedback.online) "オンライン" else "待機中"} / 故障コード: ${feedback.fault}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (feedback.fault != 0) Color(0xFFF87171) else Color(0xFF94A3B8)
+                )
+                Text(
+                    text = "角度: ${"%.1f".format(feedback.positionDeg)}°  速度: ${"%.2f".format(feedback.velocityRadS)} rad/s",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "トルク: ${"%.2f".format(feedback.torqueNm)} Nm  温度: ${"%.1f".format(feedback.temperature)}°C",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
     }

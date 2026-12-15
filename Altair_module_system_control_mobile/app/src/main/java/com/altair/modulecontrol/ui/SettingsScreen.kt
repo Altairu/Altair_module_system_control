@@ -36,6 +36,7 @@ import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
 import com.altair.modulecontrol.model.ModulesConfig
 import com.altair.modulecontrol.model.RobomasParams
+import com.altair.modulecontrol.model.RobStrideParams
 import com.altair.modulecontrol.updater.UpdateCheckResult
 
 /**
@@ -254,21 +255,37 @@ private fun ModuleEditDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名前") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("mdd", "servo", "solenoid", "robomas").forEach { t ->
+                    listOf("mdd", "servo", "solenoid", "robomas", "robostride").forEach { t ->
                         FilterChip(
                             selected = type == t,
                             onClick = {
                                 type = t
-                                if (initial == null && t == "robomas") baseId = "1"
+                                if (initial == null && (t == "robomas" || t == "robostride")) baseId = "1"
                             },
-                            label = { Text(if (t == "robomas") "RM" else t.uppercase()) }
+                            label = {
+                                Text(
+                                    when (t) {
+                                        "robomas" -> "RM"
+                                        "robostride" -> "RS"
+                                        else -> t.uppercase()
+                                    }
+                                )
+                            }
                         )
                     }
                 }
                 OutlinedTextField(
                     value = baseId,
                     onValueChange = { baseId = it },
-                    label = { Text(if (type == "robomas") "モーター ID (1〜8)" else "Base ID (Hex)") },
+                    label = {
+                        Text(
+                            when (type) {
+                                "robomas" -> "モーター ID (1〜8)"
+                                "robostride" -> "モーター ID (1〜127)"
+                                else -> "Base ID (Hex)"
+                            }
+                        )
+                    },
                     singleLine = true
                 )
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("説明") }, singleLine = true)
@@ -280,6 +297,7 @@ private fun ModuleEditDialog(
                     if (name.isBlank()) return@Button
                     val params = if (type == "mdd") (initial?.parameters ?: MddParameters()) else null
                     val rmParams = if (type == "robomas") (initial?.robomas ?: RobomasParams()) else null
+                    val rsParams = if (type == "robostride") (initial?.robostride ?: RobStrideParams()) else null
                     onSave(
                         ModuleEntry(
                             name = name.trim(),
@@ -287,7 +305,8 @@ private fun ModuleEditDialog(
                             baseId = baseId.trim(),
                             description = description.trim(),
                             parameters = params,
-                            robomas = rmParams
+                            robomas = rmParams,
+                            robostride = rsParams
                         )
                     )
                 }
