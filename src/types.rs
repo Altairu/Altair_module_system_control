@@ -41,6 +41,34 @@ impl Default for MotorParam {
     }
 }
 
+/// RobStride モーター1台分の設定パラメータ
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RobStrideParam {
+    /// モーター型番 ("rs00".."rs06")
+    #[serde(default = "default_robostride_model")]
+    pub motor_model: String,
+    /// 制御モード ("mit", "position", "speed", "current")
+    #[serde(default = "default_robostride_mode")]
+    pub control_mode: String,
+}
+
+fn default_robostride_model() -> String {
+    "rs01".to_string()
+}
+
+fn default_robostride_mode() -> String {
+    "speed".to_string()
+}
+
+impl Default for RobStrideParam {
+    fn default() -> Self {
+        Self {
+            motor_model: default_robostride_model(),
+            control_mode: default_robostride_mode(),
+        }
+    }
+}
+
 /// RoboMaster モーター1台分の設定パラメータ
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RobomasParam {
@@ -227,6 +255,8 @@ pub struct ModuleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robomas: Option<RobomasParam>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robostride: Option<RobStrideParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vesc: Option<VescParam>,
 }
 
@@ -298,6 +328,19 @@ impl Default for MddFeedbackData {
             targets: [0.0; 4],
         }
     }
+}
+
+/// RobStride モーター テレメトリ・フィードバックデータ
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RobStrideFeedbackData {
+    pub position_rad: f64,
+    pub position_deg: f64,
+    pub velocity_rad_s: f64,
+    pub torque_nm: f64,
+    pub temperature: f64,
+    pub fault: u8,
+    pub mode_state: u8,
+    pub online: bool,
 }
 
 /// RoboMaster モーター テレメトリ・フィードバックデータ
@@ -373,6 +416,11 @@ pub enum WsEvent {
     RobomasFeedback {
         name: String,
         data: RobomasFeedbackData,
+    },
+    #[serde(rename = "robostride_feedback")]
+    RobStrideFeedback {
+        name: String,
+        data: RobStrideFeedbackData,
     },
     #[serde(rename = "vesc_feedback")]
     VescFeedback {

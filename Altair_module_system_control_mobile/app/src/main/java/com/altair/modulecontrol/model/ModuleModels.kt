@@ -25,7 +25,8 @@ data class ModuleEntry(
     val description: String = "",
     val channel: String = "",
     val parameters: MddParameters? = null,
-    val robomas: RobomasParams? = null
+    val robomas: RobomasParams? = null,
+    val robostride: RobStrideParams? = null
 ) {
     /**
      * 16進数文字列 ("0x200" 等) を整数 CAN ID へ変換する
@@ -48,6 +49,19 @@ data class ModuleEntry(
         }
         val maxId = if (robomas?.motorModel == "gm6020") 7 else 8
         return id.coerceIn(1, maxId)
+    }
+
+    /**
+     * RobStride のモーター ID (1..127) をパースする
+     */
+    fun parsedRobostrideMotorId(): Int {
+        val trimmed = baseId.trim()
+        val id = if (trimmed.startsWith("0x", ignoreCase = true)) {
+            trimmed.substring(2).toIntOrNull(16) ?: 1
+        } else {
+            trimmed.toIntOrNull() ?: 1
+        }
+        return id.coerceIn(1, 127)
     }
 }
 
@@ -87,6 +101,31 @@ data class MotorParams(
     val diameter: Double = 100.0,
     val direction: Int = 1,
     val mode: Int = 0 // 0=速度, 1=角度, 2=位置
+)
+
+/**
+ * RobStride モーターパラメータ設定
+ */
+@Serializable
+data class RobStrideParams(
+    @SerialName("motor_model")
+    val motorModel: String = "rs01",
+    @SerialName("control_mode")
+    val controlMode: String = "speed"
+)
+
+/**
+ * RobStride モーターから受信するリアルタイムフィードバック状態
+ */
+data class RobStrideFeedbackState(
+    val positionRad: Double = 0.0,
+    val positionDeg: Double = 0.0,
+    val velocityRadS: Double = 0.0,
+    val torqueNm: Double = 0.0,
+    val temperature: Double = 0.0,
+    val fault: Int = 0,
+    val modeState: Int = 0,
+    val online: Boolean = false
 )
 
 /**

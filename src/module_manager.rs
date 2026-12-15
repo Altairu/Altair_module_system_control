@@ -7,7 +7,8 @@ use tokio::sync::broadcast;
 
 use crate::types::{
     CanFrameEvent, MddFeedbackData, ModuleConfig, ModulesConfigFile, MotorParam,
-    RobomasFeedbackData, RobomasParam, VescFeedbackData, VescParam, WsEvent,
+    RobomasFeedbackData, RobomasParam, RobStrideFeedbackData, VescFeedbackData,
+    VescParam, WsEvent,
 };
 
 fn resolve_module_channel(m: &ModuleConfig) -> &str {
@@ -234,6 +235,118 @@ fn compute_robomas_output(param: &RobomasParam, st: &mut RobomasState, now: Inst
     out_i16
 }
 
+// --- RobStride (RS00〜RS06) 定数・エンコード/デコード ---
+const RS_IDX_RUN_MODE: u16 = 0x7005;
+const RS_IDX_IQ_REF: u16 = 0x7006;
+const RS_IDX_SPD_REF: u16 = 0x700A;
+const RS_IDX_LOC_REF: u16 = 0x7016;
+const RS_IDX_LIMIT_SPD: u16 = 0x7017;
+const RS_IDX_LIMIT_CUR: u16 = 0x7018;
+const RS_HOST_ID: u32 = 0xFD;
+
+fn parse_robostride_motor_id(s: &str) -> Option<u8> {
+    let raw = s.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let val = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        u8::from_str_radix(hex, 16).ok()?
+    } else {
+        raw.parse::<u8>().ok()?
+    };
+    if (1..=127).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn robostride_limits(model: &str) -> (f64, f64, f64) {
+    match model.to_lowercase().as_str() {
+        "rs00" => (33.0, 14.0, 16.0),
+        "rs02" => (44.0, 17.0, 23.0),
+        "rs03" => (20.0, 60.0, 43.0),
+        "rs04" => (15.0, 120.0, 90.0),
+        "rs05" => (50.0, 5.5, 11.0),
+        "rs06" => (50.0, 36.0, 50.0),
+        _ => (44.0, 17.0, 23.0), // rs01 既定
+    }
+}
+
+fn rs_float_to_u16(val: f64, v_min: f64, v_max: f64) -> u16 {
+    let clamped = val.clamp(v_min, v_max);
+    (((clamped - v_min) * 65535.0) / (v_max - v_min)).round() as u16
+}
+
+fn rs_u16_to_float(val: u16, v_min: f64, v_max: f64) -> f64 {
+    v_min + (val as f64 / 65535.0) * (v_max - v_min)
+}
+
+fn rs_run_mode_value(mode: &str) -> u8 {
+    match mode.to_lowercase().as_str() {
+        "mit" => 0,
+        "pp" => 1,
+        "speed" => 2,
+        "current" => 3,
+        "position" | "csp" => 5,
+        _ => 2,
+    }
+}
+
+fn encode_rs_param_u8(motor_id: u8, index: u16, val: u8) -> (u32, [u8; 8]) {
+    let cid = (18u32 << 24) | (RS_HOST_ID << 8) | (motor_id as u32);
+    let idx_le = index.to_le_bytes();
+    let data = [idx_le[0], idx_le[1], 0, 0, val, 0, 0, 0];
+    (cid, data)
+}
+
+fn encode_rs_param_f32(motor_id: u8, index: u16, val: f32) -> (u32, [u8; 8]) {
+    let cid = (18u32 << 24) | (RS_HOST_ID << 8) | (motor_id as u32);
+    let idx_le = index.to_le_bytes();
+    let val_le = val.to_le_bytes();
+    let data = [
+        idx_le[0], idx_le[1], 0, 0, val_le[0], val_le[1], val_le[2], val_le[3],
+    ];
+    (cid, data)
+}
+
+fn encode_rs_mit(
+    motor_id: u8,
+    model: &str,
+    pos_rad: f64,
+    vel_rad_s: f64,
+    kp: f64,
+    kd: f64,
+    torque_nm: f64,
+) -> (u32, [u8; 8]) {
+    let (v_max, t_max, _) = robostride_limits(model);
+    let pos_min = -4.0 * std::f64::consts::PI;
+    let pos_max = 4.0 * std::f64::consts::PI;
+    let pos_u16 = rs_float_to_u16(pos_rad, pos_min, pos_max).to_be_bytes();
+    let vel_u16 = rs_float_to_u16(vel_rad_s, -v_max, v_max).to_be_bytes();
+    let kp_u16 = rs_float_to_u16(kp, 0.0, 500.0).to_be_bytes();
+    let kd_u16 = rs_float_to_u16(kd, 0.0, 5.0).to_be_bytes();
+    let torque_u16 = rs_float_to_u16(torque_nm, -t_max, t_max) as u32;
+    let cid = (1u32 << 24) | (torque_u16 << 8) | (motor_id as u32);
+    let data = [
+        pos_u16[0], pos_u16[1], vel_u16[0], vel_u16[1], kp_u16[0], kp_u16[1], kd_u16[0], kd_u16[1],
+    ];
+    (cid, data)
+}
+
+#[derive(Debug, Clone, Default)]
+struct RobStrideState {
+    target: f64,
+    mode_override: Option<String>,
+    kp: f64,
+    kd: f64,
+    torque_ff: f64,
+    force_stop: bool,
+    enabled: bool,
+    active_run_mode: Option<u8>,
+    feedback: RobStrideFeedbackData,
+}
+
 // --- VESC (30A 6S FOC互換ESC) 定数・状態・PID計算 ---
 const VESC_CMD_SET_DUTY: u32 = 0;
 const VESC_CMD_SET_CURRENT: u32 = 1;
@@ -434,6 +547,7 @@ struct ManagerInner {
     servo_angles: HashMap<String, [u8; 6]>,
     solenoid_valves: HashMap<String, [bool; 12]>,
     robomas_states: HashMap<String, RobomasState>,
+    robostride_states: HashMap<String, RobStrideState>,
     vesc_states: HashMap<String, VescState>,
     mdd_feedback_cache: HashMap<String, MddFeedbackData>,
     mdd_param_sent_at: HashMap<String, Instant>,
@@ -469,6 +583,7 @@ impl ModuleManager {
                 servo_angles: HashMap::new(),
                 solenoid_valves: HashMap::new(),
                 robomas_states: HashMap::new(),
+                robostride_states: HashMap::new(),
                 vesc_states: HashMap::new(),
                 mdd_feedback_cache: HashMap::new(),
                 mdd_param_sent_at: HashMap::new(),
@@ -699,6 +814,129 @@ impl ModuleManager {
             st.total_counts = 0;
             st.feedback.angle_deg = 0.0;
             st.reset_pid();
+        }
+    }
+
+    fn send_ext_can(&self, can_id: u32, data: &[u8]) {
+        if let Some(ref f) = *self.send_ext_can_fn.lock().unwrap() {
+            f(can_id, data);
+        }
+    }
+
+    pub fn set_robostride_command(
+        &self,
+        name: &str,
+        target: f64,
+        mode_override: Option<&str>,
+        kp: f64,
+        kd: f64,
+        torque_ff: f64,
+        enable: bool,
+    ) {
+        let mut frames_to_send: Vec<(u32, [u8; 8])> = Vec::new();
+        {
+            let mut g = self.inner.lock().unwrap();
+            let mod_cfg = g.config.modules.iter().find(|m| m.name == name).cloned();
+            let Some(m) = mod_cfg else {
+                return;
+            };
+            let Some(motor_id) = parse_robostride_motor_id(&m.base_id) else {
+                return;
+            };
+            let rs_param = m.robostride.clone().unwrap_or_default();
+            let model = rs_param.motor_model;
+            let st = g.robostride_states.entry(name.to_string()).or_default();
+
+            if !enable {
+                st.force_stop = true;
+                st.target = 0.0;
+                st.enabled = false;
+                frames_to_send.push(encode_rs_param_f32(motor_id, RS_IDX_IQ_REF, 0.0));
+                let stop_cid = (4u32 << 24) | (RS_HOST_ID << 8) | (motor_id as u32);
+                frames_to_send.push((stop_cid, [0u8; 8]));
+            } else {
+                let clean_target = if target.is_finite() { target } else { 0.0 };
+                if let Some(ms) = mode_override.map(str::trim).filter(|s| !s.is_empty()) {
+                    st.mode_override = Some(ms.to_string());
+                }
+                st.kp = if kp.is_finite() { kp } else { 20.0 };
+                st.kd = if kd.is_finite() { kd } else { 1.0 };
+                st.torque_ff = if torque_ff.is_finite() { torque_ff } else { 0.0 };
+                st.force_stop = false;
+                st.target = clean_target;
+
+                let active_mode = st
+                    .mode_override
+                    .clone()
+                    .unwrap_or_else(|| rs_param.control_mode.clone());
+                let run_mode = rs_run_mode_value(&active_mode);
+
+                if !st.enabled || st.active_run_mode != Some(run_mode) {
+                    let (v_max, _, i_max) = robostride_limits(&model);
+                    frames_to_send.push(encode_rs_param_u8(motor_id, RS_IDX_RUN_MODE, run_mode));
+                    frames_to_send.push(encode_rs_param_f32(motor_id, RS_IDX_LIMIT_SPD, v_max as f32));
+                    frames_to_send.push(encode_rs_param_f32(motor_id, RS_IDX_LIMIT_CUR, i_max as f32));
+                    let en_cid = (3u32 << 24) | (RS_HOST_ID << 8) | (motor_id as u32);
+                    frames_to_send.push((en_cid, [0u8; 8]));
+                    st.active_run_mode = Some(run_mode);
+                    st.enabled = true;
+                }
+
+                match active_mode.to_lowercase().as_str() {
+                    "mit" => {
+                        frames_to_send.push(encode_rs_mit(
+                            motor_id,
+                            &model,
+                            clean_target.to_radians(),
+                            0.0,
+                            st.kp,
+                            st.kd,
+                            st.torque_ff,
+                        ));
+                    }
+                    "position" => {
+                        frames_to_send.push(encode_rs_param_f32(
+                            motor_id,
+                            RS_IDX_LOC_REF,
+                            clean_target.to_radians() as f32,
+                        ));
+                    }
+                    "speed" => {
+                        let rad_s = clean_target * (2.0 * std::f64::consts::PI / 60.0);
+                        frames_to_send.push(encode_rs_param_f32(
+                            motor_id,
+                            RS_IDX_SPD_REF,
+                            rad_s as f32,
+                        ));
+                    }
+                    "current" => {
+                        frames_to_send.push(encode_rs_param_f32(
+                            motor_id,
+                            RS_IDX_IQ_REF,
+                            clean_target as f32,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (cid, data) in frames_to_send {
+            self.send_ext_can(cid, &data);
+        }
+    }
+
+    pub fn reset_robostride_zero(&self, name: &str) {
+        let motor_id = {
+            let g = self.inner.lock().unwrap();
+            g.config
+                .modules
+                .iter()
+                .find(|m| m.name == name)
+                .and_then(|m| parse_robostride_motor_id(&m.base_id))
+        };
+        if let Some(mid) = motor_id {
+            let cid = (6u32 << 24) | (RS_HOST_ID << 8) | (mid as u32);
+            self.send_ext_can(cid, &[1, 0, 0, 0, 0, 0, 0, 0]);
         }
     }
 
@@ -1453,7 +1691,63 @@ impl ModuleManager {
                     }
                 }
             }
-        }
+
+                // RobStride フィードバック処理 (拡張フレーム、通信種別2)
+                if frame.is_extended && data.len() >= 8 {
+                    let comm_type = (can_id >> 24) & 0x1F;
+                    if comm_type == 2 {
+                        let mut g = self.inner.lock().unwrap();
+                        let rx_motor_id = ((can_id >> 8) & 0xFF) as u8;
+                        let fault = ((can_id >> 16) & 0x3F) as u8;
+                        let mode_state = ((can_id >> 22) & 0x03) as u8;
+                        let rs_mods: Vec<(String, String)> = g
+                            .config
+                            .modules
+                            .iter()
+                            .filter(|m| {
+                                m.module_type == "robostride"
+                                    && parse_robostride_motor_id(&m.base_id) == Some(rx_motor_id)
+                            })
+                            .map(|m| {
+                                let model = m
+                                    .robostride
+                                    .as_ref()
+                                    .map(|r| r.motor_model.clone())
+                                    .unwrap_or_else(|| "rs01".to_string());
+                                (m.name.clone(), model)
+                            })
+                            .collect();
+
+                        for (mod_name, model) in rs_mods {
+                            let (v_max, t_max, _) = robostride_limits(&model);
+                            let pos_u16 = u16::from_be_bytes([data[0], data[1]]);
+                            let vel_u16 = u16::from_be_bytes([data[2], data[3]]);
+                            let trq_u16 = u16::from_be_bytes([data[4], data[5]]);
+                            let tmp_u16 = u16::from_be_bytes([data[6], data[7]]);
+
+                            let pos_rad = rs_u16_to_float(
+                                pos_u16,
+                                -4.0 * std::f64::consts::PI,
+                                4.0 * std::f64::consts::PI,
+                            );
+                            let st = g.robostride_states.entry(mod_name.clone()).or_default();
+                            st.feedback.position_rad = pos_rad;
+                            st.feedback.position_deg = pos_rad.to_degrees();
+                            st.feedback.velocity_rad_s = rs_u16_to_float(vel_u16, -v_max, v_max);
+                            st.feedback.torque_nm = rs_u16_to_float(trq_u16, -t_max, t_max);
+                            st.feedback.temperature = (tmp_u16 as f64) / 10.0;
+                            st.feedback.fault = fault;
+                            st.feedback.mode_state = mode_state;
+                            st.feedback.online = true;
+
+                            events_to_send.push(WsEvent::RobStrideFeedback {
+                                name: mod_name,
+                                data: st.feedback.clone(),
+                            });
+                        }
+                    }
+                }
+            }
 
         for ev in events_to_send {
             let _ = self.ws_tx.send(ev);
@@ -1674,6 +1968,8 @@ mod tests {
                         control_mode: "current".to_string(),
                         ..Default::default()
                     }),
+                    robostride: None,
+                    vesc: None,
                 },
                 ModuleConfig {
                     name: "RM2".to_string(),
@@ -1690,6 +1986,8 @@ mod tests {
                         vel_kd: 0.0,
                         ..Default::default()
                     }),
+                    robostride: None,
+                    vesc: None,
                 },
             ],
         };
@@ -1716,6 +2014,7 @@ mod tests {
             direction: "RX".to_string(),
             channel: "can1".to_string(),
             id: 0x202,
+            is_extended: false,
             dlc: 8,
             data: vec![0x10, 0x00, 0x00, 0x64, 0x06, 0x66, 35, 0],
         });

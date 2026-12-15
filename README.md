@@ -103,6 +103,13 @@ cargo build --release
 * 制御モードは `current` / `voltage` / `speed_pid` / `position_pid` の 4 種類を選択できます。PID ゲインの初期値は P のみ有効で、I と D は `0.0` です (`vel_kp=20.0`, `pos_kp=3.0`)。
 * Python や Blockly からは `RobomasClient` の `set_target` / `set_current` / `set_voltage` / `set_speed` / `set_position` / `reset_zero` / `stop` / `get_feedback` を利用できます。
 
+### RobStride モーター制御
+
+* RS00〜RS06 に対応しており、29bit 拡張 CAN フレーム (1Mbps) で制御します。モーター ID は 1〜127 (`1` や `0x7F` 形式) を指定できます。
+* 制御モードは `speed` (rpm)、`position` (CSP / deg)、`current` (A)、`mit` (deg / kp / kd / torque_ff) の 4 種類を選択できます。
+* 起動時はパラメータ書き込み (通信種別18: `run_mode` `0x7005`, `limit_spd` `0x7017`, `limit_cur` `0x7018`) と有効化 (通信種別3) を送信し、停止時は `iq_ref` (`0x7006`) に 0 を送ったあと停止フレーム (通信種別4) を送信します。
+* Python や Blockly からは `RobStrideClient` の `set_target` / `set_speed` / `set_position` / `set_current` / `set_mit` / `reset_zero` / `stop` / `get_feedback` を利用できます。
+
 ### モジュールの制御開始
 
 * Dashboard 画面で各モジュールの制御モードや PID ゲインを設定します。

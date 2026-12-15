@@ -4,12 +4,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Altair_module_system_control</title>
+  <title>Altair Web Controller v2</title>
   <!-- FontAwesome (オフライン対応のためローカル配信) -->
   <link rel="stylesheet" href="/css/vendor/fontawesome-all.min.css">
 
   <!-- CSS -->
   <link rel="stylesheet" href="/css/styles.css">
+
+  <!-- Google Blockly (オフライン対応のためローカル配信) -->
+  <script src="/js/vendor/blockly.min.js"></script>
+  <script src="/js/vendor/python_compressed.js"></script>
+  <script src="/js/vendor/ja.js"></script>
 </head>
 
 <body>
@@ -37,47 +42,22 @@
         <a href="#" class="menu-item" data-target="view-controller">
           <i class="fa-solid fa-gamepad"></i> Controller
         </a>
-        <a href="#" class="menu-item" data-target="view-telemetry">
-          <i class="fa-solid fa-chart-line"></i> Telemetry Scope
-        </a>
         <a href="#" class="menu-item" data-target="view-automation">
           <i class="fa-solid fa-puzzle-piece"></i> Automation (Block)
         </a>
         <a href="#" class="menu-item" data-target="view-behavior">
           <i class="fa-solid fa-code"></i> Python Program
         </a>
+        <a href="#" class="menu-item" data-target="view-simulator">
+          <i class="fa-solid fa-vr-cardboard"></i> Simulator
+        </a>
         <a href="#" class="menu-item" data-target="view-logs">
           <i class="fa-solid fa-receipt"></i> System Logs
         </a>
-
-        <div style="margin: 8px 12px; border-top: 1px solid var(--border-light, #e0e0e0);"></div>
-
-        <a href="#" class="menu-item" data-target="view-sken-docs" id="link-sidebar-sken-docs" title="Sken 技術資料をアプリ内で開く">
-          <i class="fa-solid fa-book-open"></i> Sken 技術資料
-        </a>
-        <a href="#" class="menu-item" data-target="view-mobile-guide" id="link-sidebar-mobile-guide" title="Android モバイル版の案内">
-          <i class="fa-solid fa-mobile-screen-button"></i> Mobile App (Beta)
-        </a>
       </nav>
 
-      <div class="sidebar-footer" style="display: flex; flex-direction: column; gap: 8px;">
-        <div class="sidebar-footer-row">
-          <div class="sidebar-app-info">
-            <span class="sidebar-app-name" title="Altair_module_system_control">Altair_module_system_control</span>
-            <span class="version-tag" id="lbl-sidebar-version">__APP_VERSION__</span>
-          </div>
-          <div class="sidebar-footer-actions">
-            <button class="btn btn-secondary btn-xs" id="btn-open-help" title="ヘルプ / 権利情報" style="font-size: 11px; padding: 2px 6px;">
-              <i class="fa-solid fa-circle-question"></i>
-            </button>
-            <button class="btn btn-secondary btn-xs" id="btn-check-update" style="font-size: 11px; padding: 2px 8px;">
-              更新確認
-            </button>
-          </div>
-        </div>
-        <button class="btn btn-primary btn-xs" id="btn-apply-update" style="display: none; width: 100%;">
-          <i class="fa-solid fa-cloud-arrow-down"></i> 最新版へ更新
-        </button>
+      <div class="sidebar-footer">
+        <span class="version-tag">Altair Framework v2.0</span>
       </div>
     </aside>
 
@@ -87,20 +67,12 @@
       <!-- ヘッダー -->
       <header class="main-header">
         <div class="header-title">
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <h1 id="page-title">Dashboard</h1>
-            <span class="app-version-pill" id="lbl-app-version">__APP_VERSION__</span>
-          </div>
+          <h1 id="page-title">Dashboard</h1>
           <p class="subtitle">Altair Module System 一括管理コンソール</p>
         </div>
 
         <!-- 接続情報・非常停止ステータス -->
         <div class="header-status-panel">
-          <button class="btn btn-secondary link-view-sken-docs" id="btn-header-sken-docs" title="Sken 技術資料をアプリ内で開く" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 12px; cursor: pointer;">
-            <i class="fa-solid fa-book-open"></i>
-            <span>Sken 技術資料</span>
-          </button>
-
           <button class="btn btn-secondary btn-fullscreen" id="btn-fullscreen-toggle" title="全画面表示の切り替え">
             <i class="fa-solid fa-expand"></i> 全画面表示
           </button>
@@ -158,16 +130,16 @@
             <!-- USB-to-CAN 接続フォーム -->
             <div id="panel-conn-usb" class="connection-controls" style="display: none;">
               <label class="toggle-checkbox" style="margin-bottom: 6px;">
-                <input type="checkbox" id="chk-auto-connect">
+                <input type="checkbox" id="chk-auto-connect" checked>
                 <span class="toggle-switch"></span>
                 <span class="toggle-label">Auto Connect</span>
               </label>
 
               <div class="port-select-row" style="margin-bottom: 8px;">
-                <select id="sel-can-port" class="form-input">
+                <select id="sel-can-port" class="form-input" disabled>
                   <option value="">ポートを検出中...</option>
                 </select>
-                <button class="btn btn-secondary btn-icon" id="btn-refresh-ports" title="ポート再検出">
+                <button class="btn btn-secondary btn-icon" id="btn-refresh-ports" disabled title="ポート再検出">
                   <i class="fa-solid fa-arrows-rotate"></i>
                 </button>
               </div>
@@ -177,44 +149,19 @@
                 <button class="btn btn-secondary" id="btn-disconnect-can" disabled>Disconnect</button>
               </div>
             </div>
-
-            <!-- 通信周期 (Rate) 設定 -->
-            <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between;">
-              <label for="sel-can-rate" style="font-size: 12px; font-weight: 600; color: var(--text-muted); display: flex; align-items: center; gap: 6px;">
-                <i class="fa-solid fa-wave-square"></i> 通信周期 (Rate):
-              </label>
-              <select id="sel-can-rate" class="form-input" style="width: 135px; font-size: 12px; padding: 4px 8px;">
-                <option value="100">100 Hz (10ms)</option>
-                <option value="500">500 Hz (2ms)</option>
-                <option value="1000">1000 Hz (1ms)</option>
-              </select>
-            </div>
-            <div id="hint-can-rate-usb" style="display: none; font-size: 11px; color: #eab308; margin-top: 4px;">
-              <i class="fa-solid fa-triangle-exclamation"></i> USB (slcan) は帯域の都合上 100Hz 推奨です
-            </div>
-
-            <!-- Sken 技術資料への案内リンク -->
-            <div style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-color); font-size: 12px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between;">
-              <span style="display: flex; align-items: center; gap: 5px;">
-                <i class="fa-solid fa-circle-info" style="color: var(--color-primary);"></i> CAN仕様・配線:
-              </span>
-              <a href="#" class="link-view-sken-docs" id="link-dashboard-sken-docs" style="color: var(--color-primary); text-decoration: none; font-weight: 600; display: flex; align-items: center; gap: 4px;">
-                Sken 技術資料
-              </a>
-            </div>
           </div>
 
           <!-- 動作モードパラメータ送信 -->
           <div class="control-group">
             <h3><i class="fa-solid fa-sliders"></i> Parameter Settings</h3>
-            <p class="group-desc">MDDモータの制御パラメータ（PID・車輪径・モード等）をマイコンへ一括送信します。</p>
+            <p class="group-desc">MDDモータの制御を開始するにはパラメータを一括送信してください。</p>
             <div class="btn-row-centered">
-              <button class="btn btn-primary btn-lg" id="btn-send-params">
-                <i class="fa-solid fa-paper-plane"></i> Send Params
+              <button class="btn btn-success btn-lg" id="btn-send-params">
+                <i class="fa-solid fa-play"></i> Send Params & Start
               </button>
             </div>
             <div class="control-status" id="control-mode-status">
-              ステータス: <span class="badge badge-warning">パラメータ未送信 (Setup Mode)</span>
+              ステータス: <span class="badge badge-warning">パラメータ送信待ち (Setup Mode)</span>
             </div>
           </div>
 
@@ -373,7 +320,7 @@
       <!-- ビュー: Controller -->
       <section id="view-controller" class="content-view">
         <div class="glass-card page-card">
-          <h2><i class="fa-solid fa-gamepad"></i> ゲームコントローラー (PS3 / PS5対応)</h2>
+          <h2><i class="fa-solid fa-gamepad"></i> ゲームコントローラー (PS5対応)</h2>
           <p>PCやスマホに接続されたコントローラーを検出し、スティックやボタンに各モジュール出力を割り当てます。</p>
 
           <div class="controller-status-card">
@@ -412,138 +359,6 @@
         </div>
       </section>
 
-      <!-- ビュー: Telemetry Scope (オシロスコープ) -->
-      <section id="view-telemetry" class="content-view">
-        <div class="glass-card page-card" style="padding: 20px;">
-          <div class="console-header" style="flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
-            <div>
-              <h2 style="margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px;">
-                <i class="fa-solid fa-chart-line" style="color: var(--color-primary);"></i>
-                リアルタイム波形モニター (Telemetry Scope)
-              </h2>
-              <p style="margin: 4px 0 0 0; font-size: 13px; color: var(--text-muted);">
-                目標値・実測値の追従性、制御偏差、およびリミットスイッチの動作タイミングをオシロスコープ波形としてリアルタイム観測します。
-              </p>
-            </div>
-
-            <!-- コントロール群 -->
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <label style="font-size: 12px; font-weight: 600;">対象モジュール:</label>
-                <select id="scope-module-select" class="form-input form-input-sm" style="min-width: 100px;">
-                  <option value="">検出中...</option>
-                </select>
-              </div>
-
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <label style="font-size: 12px; font-weight: 600;">モータ:</label>
-                <select id="scope-motor-select" class="form-input form-input-sm" style="width: 95px;">
-                  <option value="0">M1</option>
-                  <option value="1">M2</option>
-                  <option value="2">M3</option>
-                  <option value="3">M4</option>
-                  <option value="all">全モータ</option>
-                </select>
-              </div>
-
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <label style="font-size: 12px; font-weight: 600;">種類:</label>
-                <select id="scope-chart-type-select" class="form-input form-input-sm" style="width: 105px;">
-                  <option value="line" selected>折れ線グラフ</option>
-                  <option value="bar">棒グラフ</option>
-                </select>
-              </div>
-
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <label style="font-size: 12px; font-weight: 600;">指標:</label>
-                <select id="scope-metric-select" class="form-input form-input-sm" style="width: 120px;">
-                  <option value="angle">現在角度 [deg]</option>
-                  <option value="speed">現在速度 [rps]</option>
-                </select>
-              </div>
-
-              <div style="display: flex; align-items: center; gap: 4px;" id="group-scope-range">
-                <label style="font-size: 12px; font-weight: 600;">時間幅:</label>
-                <select id="scope-range-select" class="form-input form-input-sm" style="width: 75px;">
-                  <option value="3">3秒</option>
-                  <option value="5" selected>5秒</option>
-                  <option value="10">10秒</option>
-                </select>
-              </div>
-
-              <!-- 系列表示トグル -->
-              <div class="scope-series-toggles" style="display: flex; align-items: center; gap: 8px; padding: 2px 8px; background: rgba(0, 0, 0, 0.04); border: 1px solid var(--border-color); border-radius: 6px;">
-                <label style="display: flex; align-items: center; gap: 3px; font-size: 11px; cursor: pointer; color: #1a73e8; margin: 0; font-weight: 600;">
-                  <input type="checkbox" id="chk-scope-show-target" checked style="cursor: pointer;"> 目標値
-                </label>
-                <label style="display: flex; align-items: center; gap: 3px; font-size: 11px; cursor: pointer; color: #b06000; margin: 0; font-weight: 600;">
-                  <input type="checkbox" id="chk-scope-show-actual" checked style="cursor: pointer;"> 実測値
-                </label>
-                <label style="display: flex; align-items: center; gap: 3px; font-size: 11px; cursor: pointer; color: #137333; margin: 0; font-weight: 600;">
-                  <input type="checkbox" id="chk-scope-show-error" checked style="cursor: pointer;"> 追従偏差
-                </label>
-                <label style="display: flex; align-items: center; gap: 3px; font-size: 11px; cursor: pointer; color: #d93025; margin: 0; font-weight: 600;">
-                  <input type="checkbox" id="chk-scope-show-sw" checked style="cursor: pointer;"> リミットSW
-                </label>
-              </div>
-
-              <button class="btn btn-secondary btn-sm" id="btn-scope-pause" style="white-space: nowrap;">
-                <i class="fa-solid fa-pause"></i> 一時停止
-              </button>
-              <button class="btn btn-secondary btn-sm" id="btn-scope-export-csv" style="white-space: nowrap;">
-                <i class="fa-solid fa-file-csv"></i> CSV保存
-              </button>
-            </div>
-          </div>
-
-          <!-- デジタル数値インジケーターバー -->
-          <div class="scope-stats-bar" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
-            <div class="scope-stat-card stat-target">
-              <span class="scope-stat-label">目標値 (Target)</span>
-              <span class="scope-stat-value" id="lbl-scope-target">0.0</span>
-            </div>
-            <div class="scope-stat-card stat-actual">
-              <span class="scope-stat-label">実測値 (Actual)</span>
-              <span class="scope-stat-value" id="lbl-scope-actual">0.0</span>
-            </div>
-            <div class="scope-stat-card stat-error">
-              <span class="scope-stat-label">追従偏差 (Error)</span>
-              <span class="scope-stat-value" id="lbl-scope-error">0.0</span>
-            </div>
-            <div class="scope-stat-card stat-sw">
-              <span class="scope-stat-label">リミットスイッチ状態</span>
-              <div style="display: flex; gap: 6px; margin-top: 4px;">
-                <span class="badge badge-secondary" id="badge-scope-sw-0">SW1</span>
-                <span class="badge badge-secondary" id="badge-scope-sw-1">SW2</span>
-                <span class="badge badge-secondary" id="badge-scope-sw-2">SW3</span>
-                <span class="badge badge-secondary" id="badge-scope-sw-3">SW4</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- オシロスコープ画面 (Canvas) -->
-          <div class="scope-canvas-container" style="position: relative; width: 100%; height: 520px; background: #121316; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.1);">
-            <canvas id="scope-canvas" style="width: 100%; height: 100%; display: block;"></canvas>
-
-            <!-- 凡例オーバーレイ -->
-            <div class="scope-legend" id="scope-legend-box" style="position: absolute; top: 12px; left: 14px; display: flex; gap: 14px; font-size: 11px; background: rgba(0, 0, 0, 0.65); padding: 4px 10px; border-radius: 4px; z-index: 10;">
-              <span style="color: #4dc9f6; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-target">
-                <span style="display: inline-block; width: 14px; height: 3px; background: #4dc9f6;"></span> 目標値 (Target)
-              </span>
-              <span style="color: #fdd663; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-actual">
-                <span style="display: inline-block; width: 14px; height: 3px; background: #fdd663;"></span> 実測値 (Actual)
-              </span>
-              <span style="color: #81c995; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-error">
-                <span style="display: inline-block; width: 14px; height: 3px; background: #81c995;"></span> 偏差 (Error)
-              </span>
-              <span style="color: #f28b82; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-sw">
-                <span style="display: inline-block; width: 12px; height: 1px; border-top: 2px dashed #f28b82;"></span> リミットSW ON
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
       <!-- ビュー: Automation -->
       <section id="view-automation" class="content-view">
         <div class="automation-container" style="position: relative; overflow: hidden; width: 100%;">
@@ -577,8 +392,9 @@
               <button class="btn-close-drawer" id="btn-close-drawer">&times;</button>
             </div>
             <div class="code-drawer-body">
-              <p class="group-desc" style="margin-bottom: 10px;">ブロックの配置に応じてコードを生成し、末尾へ自動スクロールします。</p>
-              <div class="terminal-view code-preview-view" id="blockly-code-terminal">
+              <p class="group-desc" style="margin-bottom: 10px;">ブロックの配置に応じて、自律制御Pythonコードがリアルタイム生成されます。</p>
+              <div class="terminal-view code-preview-view" id="blockly-code-terminal"
+                style="height: calc(100% - 100px); overflow-y: auto;">
                 <pre><code id="blockly-code-area"># ブロックを配置するとここにコードが生成されます...</code></pre>
               </div>
               <button class="btn btn-secondary btn-block" id="btn-export-blockly-code"
@@ -604,9 +420,6 @@
                 <option value="">読み込み中...</option>
               </select>
               <div style="display: flex; gap: 6px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-xs" id="btn-view-behavior-code" style="flex: 1;" title="スクリプトコードを表示・編集">
-                  <i class="fa-solid fa-code"></i> コード編集
-                </button>
                 <button class="btn btn-secondary btn-xs" id="btn-refresh-behavior-list" style="flex: 1;">
                   <i class="fa-solid fa-rotate-right"></i> 一覧更新
                 </button>
@@ -616,13 +429,13 @@
               </div>
             </div>
 
-            <!-- フォルダーを開く（エクスプローラー / VSCode 用） -->
+            <!-- フォルダーを開く（ファイルマネージャー / VSCode 用） -->
             <div style="background: #f8f9fa; border: 1px solid var(--border-light); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
               <button class="btn btn-primary btn-block" id="btn-open-behavior-folder" style="font-weight: 600; font-size: 13px;">
                 <i class="fa-solid fa-folder-open"></i> スクリプトのフォルダーを開く
               </button>
               <p style="font-size: 11px; color: var(--text-muted); margin-top: 6px; line-height: 1.4;">
-                エクスプローラーが開きます。VSCodeなどのエディタで直接プログラムを編集できます。
+                ファイルマネージャーが開きます。VSCodeなどのエディタで直接プログラムを編集できます。
               </p>
             </div>
 
@@ -656,13 +469,10 @@
             </div>
           </div>
 
-          <!-- 右カラム: リアルタイム出力コンソール（広々とした大画面） -->
+          <!-- 右カラム: リアルタイム出力コンソール -->
           <div class="glass-card behavior-console-card" style="display: flex; flex-direction: column;">
             <div class="console-header">
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <h3><i class="fa-solid fa-rectangle-list"></i> リアルタイムプログラム出力</h3>
-                <span class="app-version-pill" id="lbl-active-running-script" style="display: none;">実行中</span>
-              </div>
+              <h3><i class="fa-solid fa-rectangle-list"></i> リアルタイムプログラム出力</h3>
               <button class="btn btn-secondary btn-xs" id="btn-clear-console">Clear Console</button>
             </div>
             <div class="terminal-view" id="behavior-terminal" style="flex-grow: 1; min-height: 520px;">
@@ -882,67 +692,102 @@
         </div>
       </section>
 
-      <!-- ビュー: Sken 技術資料 (埋め込みブラウザ) -->
-      <section id="view-sken-docs" class="content-view">
-        <div class="glass-card page-card sken-docs-card">
-          <div class="sken-docs-toolbar">
-            <div class="sken-docs-url-pill">
-              <i class="fa-solid fa-book-open" style="color: var(--color-primary);"></i>
-              <span>https://altairu.github.io/sken_training_materials/</span>
-            </div>
-            <div class="sken-docs-actions">
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-sken-home" title="資料のトップページへ戻る">
-                <i class="fa-solid fa-house"></i> トップへ戻る
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-sken-reload" title="資料を再読み込み">
-                <i class="fa-solid fa-rotate-right"></i> 再読み込み
-              </button>
-              <button type="button" class="btn btn-primary btn-xs link-open-sken-docs" id="btn-sken-open-external" title="外部ブラウザで開く">
-                <i class="fa-solid fa-arrow-up-right-from-square"></i> 外部ブラウザで開く
-              </button>
-            </div>
+      <!-- ================= VIEW: SIMULATOR ================= -->
+      <section id="view-simulator" class="content-view">
+        <div class="view-header">
+          <div class="view-header-title">
+            <h1><i class="fa-solid fa-vr-cardboard"></i> Robot & CAN Simulator</h1>
+            <p class="subtitle">実機レス（--sim モード）環境での 2D 機体挙動・オドメトリ・アクチュエータ状態の可視化と制御</p>
           </div>
-          <div class="sken-docs-frame-wrap">
-            <div class="sken-docs-status" id="sken-docs-status">
-              <i class="fa-solid fa-spinner fa-spin"></i>
-              <span id="sken-docs-status-text">Sken 技術資料を読み込み中です...</span>
-            </div>
-            <iframe id="sken-docs-iframe" class="sken-docs-iframe" title="Sken 技術資料"></iframe>
-          </div>
-        </div>
-      </section>
-
-      <!-- ビュー: Mobile App 案内 -->
-      <section id="view-mobile-guide" class="content-view">
-        <div class="glass-card" style="padding: 24px; max-width: 840px; display: flex; flex-direction: column; gap: 16px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-            <div>
-              <h2 style="margin: 0; font-size: 20px;">Altair Module Control Mobile (Beta)</h2>
-              <p style="margin: 4px 0 0; color: var(--text-muted); font-size: 13px;">
-                Android 8.0 以上対応 / モバイル版
-              </p>
-            </div>
-            <button type="button" id="btn-open-mobile-releases" class="btn btn-primary btn-sm" style="cursor: pointer;">
-              <i class="fa-solid fa-cloud-arrow-down"></i> GitHub Releases を開く
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-sim-clear-trail">
+              <i class="fa-solid fa-eraser"></i> 軌跡クリア
+            </button>
+            <button class="btn btn-primary" id="btn-sim-reset-pose">
+              <i class="fa-solid fa-rotate-left"></i> 位置リセット (0, 0, 0)
             </button>
           </div>
+        </div>
 
-          <div style="border-top: 1px solid var(--border-light, #e0e0e0); padding-top: 14px;">
-            <h3 style="margin: 0 0 8px; font-size: 15px;">主な機能</h3>
-            <ul style="margin: 0; padding-left: 20px; line-height: 1.7; font-size: 14px;">
-              <li>Wi-Fi ルーター経由、および USB Type-C イーサネットアダプター経由での CAN to イーサネット接続</li>
-              <li>リアルタイム CAN バスモニター（ID / チャンネルフィルタ、任意フレーム単発送信）</li>
-              <li>MDD（PID ゲイン・車輪径・回転方向設定、非常停止）、Servo 6ch、Solenoid 12ch の簡易テスト</li>
-              <li>モジュール構成プリセットの保存・切替と、GitHub Releases からの APK アプリ内アップデート</li>
-            </ul>
+        <div class="sim-grid-layout">
+          <!-- 左側: 2D ミニマップ -->
+          <div class="sim-map-card glass-card">
+            <div class="card-header">
+              <div class="card-title">
+                <i class="fa-solid fa-map-location-dot"></i> 2D Field Mini-Map (オドメトリ可視化)
+              </div>
+              <div class="sim-coord-badges">
+                <span class="badge badge-info">X: <strong id="sim-disp-x">0.00</strong> m</span>
+                <span class="badge badge-info">Y: <strong id="sim-disp-y">0.00</strong> m</span>
+                <span class="badge badge-info">θ: <strong id="sim-disp-theta">0.0</strong>°</span>
+                <span class="badge badge-success">V: <strong id="sim-disp-v">0.00</strong> m/s</span>
+              </div>
+            </div>
+            <div class="sim-canvas-wrapper">
+              <canvas id="sim-canvas" width="600" height="600"></canvas>
+            </div>
+            <div class="sim-canvas-footer">
+              <span><i class="fa-solid fa-info-circle"></i> グリッド: 1マス = 0.5m (表示範囲: 6m × 6m) | 赤矢印: 進行方向 | 青線: 走行軌跡</span>
+            </div>
           </div>
 
-          <div style="border-top: 1px solid var(--border-light, #e0e0e0); padding-top: 14px;">
-            <h3 style="margin: 0 0 8px; font-size: 15px;">接続のヒント</h3>
-            <ul style="margin: 0; padding-left: 20px; line-height: 1.7; font-size: 14px;">
-              <li><strong>Wi-Fi 接続</strong>: CAN to イーサネット基板と同じルーターへスマホを接続し、ターゲット IP（例: <code>192.168.2.123</code>）とポート <code>5000</code> を指定して接続します。</li>
-              <li><strong>USB-C イーサネット直結</strong>: ルーターを介さず直結する場合は、Android の「設定 &gt; ネットワークとインターネット &gt; イーサネット」から同じサブネットの固定 IP（例: <code>192.168.2.10</code>）を設定してください。</li>
-            </ul>
+          <!-- 右側: 仮想デバイス制御 & モニタ -->
+          <div class="sim-controls-column">
+            <!-- 1. リミットスイッチ注入 -->
+            <div class="glass-card sim-panel-card">
+              <div class="card-header">
+                <div class="card-title">
+                  <i class="fa-solid fa-toggle-on"></i> リミットスイッチ インジェクタ (自律テスト用)
+                </div>
+              </div>
+              <p class="sim-card-desc">
+                クリックで各MDDのリミットSWをON/OFFできます。Behaviorの <code>wait_until()</code> やリミット検知の動作試験に使用できます。
+              </p>
+              <div id="sim-limits-container" class="sim-limits-grid">
+                <!-- JavaScript で動的生成 -->
+                <div class="placeholder-text">MDDモジュールをロード中...</div>
+              </div>
+            </div>
+
+            <!-- 2. 電磁弁モジュールモニタ -->
+            <div class="glass-card sim-panel-card">
+              <div class="card-header">
+                <div class="card-title">
+                  <i class="fa-solid fa-faucet-drip"></i> 電磁弁モジュール (Solenoid) モニタ
+                </div>
+              </div>
+              <div id="sim-solenoids-container" class="sim-solenoids-list">
+                <div class="placeholder-text">電磁弁モジュールを待機中...</div>
+              </div>
+            </div>
+
+            <!-- 3. サーボモジュールモニタ -->
+            <div class="glass-card sim-panel-card">
+              <div class="card-header">
+                <div class="card-title">
+                  <i class="fa-solid fa-compass"></i> サーボモジュール (Servo) モニタ
+                </div>
+              </div>
+              <div id="sim-servos-container" class="sim-servos-list">
+                <div class="placeholder-text">サーボモジュールを待機中...</div>
+              </div>
+            </div>
+
+            <!-- 4. RViz2 ガイド -->
+            <div class="glass-card sim-panel-card sim-rviz-card">
+              <div class="card-header">
+                <div class="card-title">
+                  <i class="fa-solid fa-cube"></i> ROS 2 / RViz2 3D 可視化連携
+                </div>
+              </div>
+              <p class="sim-card-desc">
+                シミュレータモード起動中は ROS 2 標準の <code>/odom</code> (Odometry) と <code>/tf</code> (odom ➔ base_link) が自動ブロードキャストされます。
+              </p>
+              <div class="sim-command-box">
+                <code>./run_rviz.sh</code>
+                <span class="sim-box-hint">（別ターミナルで実行するだけで RViz2 上に軌跡とオドメトリが描画されます）</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -965,6 +810,7 @@
             <option value="servo">Servo (6ch サーボ)</option>
             <option value="solenoid">Solenoid Valve (12ch 電磁弁)</option>
             <option value="robomas">RoboMaster モーター (M3508 / M2006 / GM6020)</option>
+            <option value="robostride">RobStride モーター (RS00〜RS06)</option>
             <option value="vesc">VESC (30A 6S FOC互換ESC)</option>
           </select>
         </div>
@@ -981,6 +827,26 @@
               <option value="voltage">電圧出力 (-30000〜30000)</option>
               <option value="speed_pid">速度PID制御 (rpm)</option>
               <option value="position_pid">位置PID制御 (deg)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group" id="modal-robostride-group" style="display: none;">
+          <label>RobStride モーター型番 / 初期制御モード</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <select id="modal-robostride-model" class="form-input">
+              <option value="rs00">RS00 (14 Nm / 33 rad/s)</option>
+              <option value="rs01" selected>RS01 (17 Nm / 44 rad/s)</option>
+              <option value="rs02">RS02 (17 Nm / 44 rad/s)</option>
+              <option value="rs03">RS03 (60 Nm / 20 rad/s)</option>
+              <option value="rs04">RS04 (120 Nm / 15 rad/s)</option>
+              <option value="rs05">RS05 (5.5 Nm / 50 rad/s)</option>
+              <option value="rs06">RS06 (36 Nm / 50 rad/s)</option>
+            </select>
+            <select id="modal-robostride-mode" class="form-input">
+              <option value="speed" selected>速度制御 (rpm)</option>
+              <option value="position">位置制御 CSP (deg)</option>
+              <option value="current">電流制御 (A)</option>
+              <option value="mit">MIT 運動制御 (deg)</option>
             </select>
           </div>
         </div>
@@ -1032,148 +898,9 @@
     </div>
   </div>
 
-  <!-- アップデート確認モーダルダイアログ -->
-  <div class="modal-overlay" id="update-check-modal">
-    <div class="modal-card glass-card" style="max-width: 500px;">
-      <div class="modal-header">
-        <h2>更新の確認</h2>
-        <button class="modal-close-btn" id="btn-close-update-modal">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px;">
-          <span style="font-size: 14px; font-weight: 600;">現在のバージョン:</span>
-          <span class="app-version-pill" id="lbl-modal-cur-ver">__APP_VERSION__</span>
-          <i class="fa-solid fa-arrow-right" style="color: var(--text-muted); font-size: 12px;"></i>
-          <span style="font-size: 14px; font-weight: 600;">最新バージョン:</span>
-          <span class="app-version-pill" id="lbl-modal-latest-ver">確認中...</span>
-        </div>
-        <p id="lbl-update-modal-msg" style="font-size: 14px; line-height: 1.6; color: var(--text-main); margin-bottom: 12px;">
-          GitHub Releases を確認しています...
-        </p>
-        <div id="box-update-release-notes" style="display: none; background: #f8f9fa; border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-wrap;"></div>
-
-        <!-- アップデート進行中 / 完了インジケーター -->
-        <div id="update-progress-container" style="display: none; margin-top: 14px; padding: 14px; background: rgba(0,0,0,0.03); border: 1px solid var(--border-color); border-radius: 8px;">
-          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
-            <i class="fa-solid fa-circle-notch fa-spin" id="update-progress-spinner" style="font-size: 16px; color: var(--color-primary, #3b82f6);"></i>
-            <span id="update-progress-step" style="font-weight: 600; font-size: 13px; color: var(--text-main);">ダウンロード準備中...</span>
-            <span id="update-progress-timer" style="margin-left: auto; font-size: 11px; color: var(--text-muted); font-family: 'Consolas', monospace;">0s</span>
-          </div>
-          <div class="update-progress-bar-bg" style="width: 100%; height: 8px; background: rgba(0,0,0,0.08); border-radius: 4px; overflow: hidden; margin-bottom: 8px;">
-            <div id="update-progress-bar-fill" class="update-progress-bar-fill indeterminate"></div>
-          </div>
-          <div id="update-progress-detail" style="font-size: 12px; color: var(--text-muted); line-height: 1.4;">
-            GitHub Releases から最新バイナリを取得しています...
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-secondary" id="btn-cancel-update-modal">閉じる</button>
-        <button class="btn btn-primary" id="btn-restart-now" style="display: none;">
-          <i class="fa-solid fa-rotate-right"></i> 今すぐ再起動
-        </button>
-        <button class="btn btn-primary" id="btn-exec-update-modal" style="display: none;">
-          <i class="fa-solid fa-cloud-arrow-down"></i> 今すぐアップデートを適用
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ヘルプ / 権利情報モーダルダイアログ -->
-  <div class="modal-overlay" id="help-about-modal">
-    <div class="modal-card glass-card" style="max-width: 600px;">
-      <div class="modal-header">
-        <h2>ヘルプ / 権利情報</h2>
-        <button class="modal-close-btn" id="btn-close-help-modal">&times;</button>
-      </div>
-      <div class="modal-body" style="font-size: 13px; line-height: 1.7; color: var(--text-main);">
-        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-          <strong style="font-size: 16px;">Altair_module_system_control</strong>
-          <span class="app-version-pill" id="lbl-about-ver">__APP_VERSION__</span>
-        </div>
-        <p style="margin-bottom: 14px; color: var(--text-muted);">
-          Windows 11 ネイティブ対応 (Rust + Tauri v2) の統合ロボットモジュール制御アプリケーションです。Ethernet-CAN (LANtoCAN) 基板および USB-to-CAN アダプタによる 100Hz 制御と、Blockly / Python による自動動作プログラム実行を提供します。
-        </p>
-        <div style="background: #f8f9fa; border: 1px solid var(--border-light); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
-          <div style="font-weight: 600; margin-bottom: 6px;">接続ガイド (Ethernet-CAN)</div>
-          <div>PC側IPアドレス: <code>192.168.2.100</code> / サブネットマスク: <code>255.255.255.0</code></div>
-          <div>基板デフォルト接続先: <code>192.168.2.123 : 5000</code> (TCP Analyzer Mode)</div>
-        </div>
-        <div style="background: #f8f9fa; border: 1px solid var(--border-light); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
-          <div style="font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between;">
-            <span style="display: flex; align-items: center; gap: 6px;">
-              <i class="fa-solid fa-book-open" style="color: var(--color-primary);"></i> Sken 技術資料
-            </span>
-            <button class="btn btn-primary btn-xs link-open-sken-docs" id="btn-modal-open-sken" style="font-size: 11px; padding: 2px 8px;">
-              <i class="fa-solid fa-arrow-up-right-from-square"></i> ブラウザで開く
-            </button>
-          </div>
-          <div>URL: <code>https://altairu.github.io/sken_training_materials/</code></div>
-          <p style="margin: 6px 0 0 0; color: var(--text-muted); font-size: 12px;">
-            Altair モジュールシステムや CAN 通信仕様、ロボット制御、STM32 開発などの公式技術資料・講習会テキストを閲覧できます。
-          </p>
-        </div>
-        <div style="background: #f8f9fa; border: 1px solid var(--border-light); border-radius: 8px; padding: 12px;">
-          <div style="font-weight: 600; margin-bottom: 6px;">権利情報 / リポジトリ</div>
-          <div>GitHub: <code>https://github.com/Altairu/Altair_module_system_control</code></div>
-          <div>フレームワーク構成: Rust, Tauri v2, Tokio, Axum, self_update, Google Blockly</div>
-          <div>Copyright &copy; Altair All Rights Reserved.</div>
-        </div>
-      </div>
-      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
-        <button class="btn btn-danger btn-xs" id="btn-app-uninstall" style="font-size: 11px; padding: 4px 10px;">
-          <i class="fa-solid fa-trash-can"></i> アプリをアンインストール
-        </button>
-        <button class="btn btn-primary" id="btn-ok-help-modal">閉じる</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- スクリプトコードエディタ / ビューアモーダル -->
-  <div class="modal-overlay" id="code-editor-modal" style="display: none;">
-    <div class="modal-card glass-card code-editor-modal-card">
-      <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <h2 style="font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px;">
-            <i class="fa-solid fa-code" style="color: var(--color-primary);"></i>
-            <span id="code-editor-filename">script.py</span>
-          </h2>
-          <span class="badge badge-secondary" id="code-editor-line-badge" style="display: none;">line 0</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="btn btn-secondary btn-xs" id="btn-editor-open-vscode" title="VSCodeで該当行を開く">
-            <i class="fa-solid fa-arrow-up-right-from-square"></i> VSCodeで開く
-          </button>
-          <button class="btn btn-primary btn-xs" id="btn-editor-save" title="コードを保存 (Ctrl+S)">
-            <i class="fa-solid fa-floppy-disk"></i> 保存
-          </button>
-          <button class="modal-close-btn" id="btn-close-code-editor">&times;</button>
-        </div>
-      </div>
-      <div class="modal-body" style="padding: 10px; flex-grow: 1; display: flex; flex-direction: column; overflow: hidden;">
-        <div class="code-editor-container">
-          <div class="code-linenums-column" id="code-editor-linenums"></div>
-          <div class="code-textarea-container">
-            <div class="code-highlight-overlay" id="code-editor-highlight" style="display: none; top: 0px;"></div>
-            <textarea class="code-editor-textarea" id="code-editor-textarea" spellcheck="false" placeholder="コード読み込み中..."></textarea>
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
-        <div id="code-editor-status-text" style="font-size: 12px; color: var(--text-muted);">
-          Ctrl+S で保存できます。
-        </div>
-        <button class="btn btn-secondary btn-sm" id="btn-cancel-code-editor">閉じる</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- JavaScript (defer / 末尾配置によりDOMパースと初期画面描画を高速化) -->
-  <script defer src="/js/vendor/blockly.min.js"></script>
-  <script defer src="/js/vendor/python_compressed.js"></script>
-  <script defer src="/js/vendor/ja.js"></script>
-  <script defer src="/js/app.js"></script>
-  <script defer src="/js/gamepad.js"></script>
+  <!-- JavaScript -->
+  <script src="/js/app.js?v=20261104_1100"></script>
+  <script src="/js/gamepad.js?v=20261104_1100"></script>
 </body>
 
 </html>

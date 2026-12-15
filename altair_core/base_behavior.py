@@ -201,6 +201,22 @@ class MddFeedback:
         self.speeds = [0.0, 0.0, 0.0, 0.0]
 
 
+class RobStrideFeedback:
+    """
+    RobStride モーター フィードバックデータ構造 (altair_interfaces/msg/RobStrideFeedback 互換)
+    """
+
+    def __init__(self):
+        self.position_rad: float = 0.0
+        self.position_deg: float = 0.0
+        self.velocity_rad_s: float = 0.0
+        self.torque_nm: float = 0.0
+        self.temperature: float = 0.0
+        self.fault: int = 0
+        self.mode_state: int = 0
+        self.online: bool = False
+
+
 class RobomasFeedback:
     """
     RoboMaster モーター フィードバックデータ構造 (altair_interfaces/msg/RobomasFeedback 互換)
@@ -387,6 +403,78 @@ class SolenoidClient:
         if 1 <= channel <= 12:
             self.valves_state[channel - 1] = bool(state)
             self.set_valves(self.valves_state)
+
+
+class RobStrideClient:
+    """
+    RobStride モーター (RS00〜RS06) 制御用クライアントクラス
+    """
+
+    def __init__(self, node, name: str):
+        self.node = node
+        self.name = name
+        self.latest_feedback = RobStrideFeedback()
+
+    def set_target(
+        self,
+        target: float,
+        mode: Optional[str] = None,
+        kp: float = 20.0,
+        kd: float = 1.0,
+        torque_ff: float = 0.0,
+    ):
+        """目標値を設定する (mode 省略時はモジュール設定の制御モードを使用)"""
+        val = float(target)
+        if not math.isfinite(val):
+            val = 0.0
+        payload = {
+            "type": "robostride_cmd",
+            "name": self.name,
+            "target": val,
+            "kp": float(kp),
+            "kd": float(kd),
+            "torque_ff": float(torque_ff),
+            "enable": True,
+        }
+        if mode:
+            payload["mode"] = str(mode)
+        self.node._send_ws(payload)
+
+    def set_mit(self, deg: float, kp: float = 20.0, kd: float = 1.0, torque_ff: float = 0.0):
+        """MIT モードで目標角度 [deg]・ゲイン・フィードフォワードトルクを設定する"""
+        self.set_target(deg, mode="mit", kp=kp, kd=kd, torque_ff=torque_ff)
+
+    def set_speed(self, rpm: float):
+        """速度モードの目標回転数 [rpm] を設定する"""
+        self.set_target(rpm, mode="speed")
+
+    def set_position(self, deg: float):
+        """位置モード (CSP) の目標角度 [deg] を設定する"""
+        self.set_target(deg, mode="position")
+
+    def set_current(self, current_a: float):
+        """電流モードの目標電流 [A] を設定する"""
+        self.set_target(current_a, mode="current")
+
+    def reset_zero(self):
+        """現在位置を 0 rad (ゼロ点) に設定する"""
+        self.node._send_ws({"type": "robostride_reset_zero", "name": self.name})
+
+    def stop(self):
+        """出力をゼロにして停止する"""
+        self.node._send_ws(
+            {
+                "type": "robostride_cmd",
+                "name": self.name,
+                "target": 0.0,
+                "mode": "current",
+                "enable": False,
+            }
+        )
+
+    def get_feedback(self) -> RobStrideFeedback:
+        """最新のフィードバック (RobStrideFeedback) を返す"""
+        return self.latest_feedback
 
 
 class RobomasClient:
@@ -845,6 +933,21 @@ class AltairBehavior:
                         for x in data.get("speeds", [0.0, 0.0, 0.0, 0.0])
                     ]
                     client.latest_feedback = fb
+            elif mtype == "robostride_feedback":
+                name = msg.get("name")
+                data = msg.get("data", {})
+                client = self._module_clients.get(name)
+                if isinstance(client, RobStrideClient):
+                    fb = RobStrideFeedback()
+                    fb.position_rad = float(data.get("position_rad", 0.0))
+                    fb.position_deg = float(data.get("position_deg", 0.0))
+                    fb.velocity_rad_s = float(data.get("velocity_rad_s", 0.0))
+                    fb.torque_nm = float(data.get("torque_nm", 0.0))
+                    fb.temperature = float(data.get("temperature", 0.0))
+                    fb.fault = int(data.get("fault", 0))
+                    fb.mode_state = int(data.get("mode_state", 0))
+                    fb.online = bool(data.get("online", False))
+                    client.latest_feedback = fb
             elif mtype == "robomas_feedback":
                 name = msg.get("name")
                 data = msg.get("data", {})
@@ -932,6 +1035,8 @@ class AltairBehavior:
             client = ServoClient(self, name)
         elif mtype == "solenoid":
             client = SolenoidClient(self, name)
+        elif mtype == "robostride":
+            client = RobStrideClient(self, name)
         elif mtype == "robomas":
             client = RobomasClient(self, name)
         elif mtype == "vesc":

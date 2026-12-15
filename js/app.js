@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Altair_module_system_control - フロントエンド メイン JavaScript
+   Altair Web Controller v2 - フロントエンド メイン JavaScript
    機能: ビュー切り替え, REST API通信, WebSocket双方向通信, 動的カード描画, プロファイル管理
    ========================================================================== */
 
@@ -12,12 +12,12 @@ document.addEventListener("DOMContentLoaded", () => {
     ports: [],
     profiles: [],
     canConnected: false,
+    lastCanError: "",
     behaviorStatus: "IDLE",
     controlMode: "SETUP", // SETUP (送信待ち), SENDING (送信・応答待機中), CONTROL (制御中)
     isSendingParams: false,
     mddStatuses: {}, // 各MDDモジュールのマイコン側システム状態 (0=待機中, 1=制御実行中)
     moduleSendToggles: {}, // 各モジュールへのUI指令値の送信ON/OFFトグル状態
-    moduleSendIntervals: {}, // UI操作送信ON時の定周期(20Hz)継続送信タイマー
     gamepadMappings: [], // コントローラーのマッピングデータ
   };
 
@@ -46,8 +46,6 @@ document.addEventListener("DOMContentLoaded", () => {
     btnConnectCan: document.getElementById("btn-connect-can"),
     btnDisconnectCan: document.getElementById("btn-disconnect-can"),
     btnEmergencyStop: document.getElementById("btn-emergency-stop"),
-    selCanRate: document.getElementById("sel-can-rate"),
-    hintCanRateUsb: document.getElementById("hint-can-rate-usb"),
 
     // パラメータ・モジュール管理
     btnSendParams: document.getElementById("btn-send-params"),
@@ -99,6 +97,9 @@ document.addEventListener("DOMContentLoaded", () => {
     modalRobomasGroup: document.getElementById("modal-robomas-group"),
     modalRobomasModel: document.getElementById("modal-robomas-model"),
     modalRobomasMode: document.getElementById("modal-robomas-mode"),
+    modalRobostrideGroup: document.getElementById("modal-robostride-group"),
+    modalRobostrideModel: document.getElementById("modal-robostride-model"),
+    modalRobostrideMode: document.getElementById("modal-robostride-mode"),
     modalVescGroup: document.getElementById("modal-vesc-group"),
     modalVescModel: document.getElementById("modal-vesc-model"),
     modalVescMode: document.getElementById("modal-vesc-mode"),
@@ -109,94 +110,48 @@ document.addEventListener("DOMContentLoaded", () => {
     modalModuleDesc: document.getElementById("modal-module-desc"),
   };
 
-  // モバイル版案内画面の「GitHub Releases を開く」ボタン
-  const btnOpenMobileReleases = document.getElementById("btn-open-mobile-releases");
-  if (btnOpenMobileReleases) {
-    btnOpenMobileReleases.addEventListener("click", async () => {
-      try {
-        await fetch("/api/open_external_url", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            url: "https://github.com/Altairu/Altair_module_system_control/releases",
-          }),
-        });
-      } catch (e) {
-        console.error("外部ブラウザ起動エラー:", e);
-      }
-    });
-  }
-
   // Blocklyワークスペース参照（タブ表示時の再レイアウトに使用）
   let blocklyWorkspace = null;
 
   // --- 2. ビュー（画面）切り替えロジック ---
-  function activateView(targetId) {
-    if (!targetId) return;
+  el.menuItems.forEach(item => {
+    item.addEventListener("click", (e) => {
+      e.preventDefault();
+      const targetId = item.getAttribute("data-target");
 
-    let activeMenuItem = null;
-    el.menuItems.forEach(i => {
-      if (i.getAttribute("data-target") === targetId) {
-        i.classList.add("active");
-        activeMenuItem = i;
-      } else {
-        i.classList.remove("active");
-      }
-    });
+      // メニューの活性状態をトグル
+      el.menuItems.forEach(i => i.classList.remove("active"));
+      item.classList.add("active");
 
-    el.views.forEach(view => {
-      if (view.id === targetId) {
-        view.classList.add("active");
-        if (activeMenuItem && el.pageTitle) {
-          el.pageTitle.textContent = activeMenuItem.textContent.trim();
+      // ビューの表示をトグル
+      el.views.forEach(view => {
+        if (view.id === targetId) {
+          view.classList.add("active");
+          el.pageTitle.textContent = item.textContent.trim();
+        } else {
+          view.classList.remove("active");
         }
-      } else {
-        view.classList.remove("active");
-      }
-    });
+      });
 
-    // Automationタブが初めて開かれたときにBlocklyを遅延初期化してアプリ起動を高速化
-    if (targetId === "view-automation") {
-      if (typeof initBlocklyIfNeeded === "function") {
-        initBlocklyIfNeeded();
-      }
-      if (blocklyWorkspace && typeof Blockly !== "undefined") {
+      // 非表示タブで初期化されたBlocklyを表示時に再レイアウトする
+      if (targetId === "view-automation" && blocklyWorkspace && typeof Blockly !== "undefined") {
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             Blockly.svgResize(blocklyWorkspace);
           });
         });
       }
-    }
 
-    // CANログ画面を開いた際に最新の履歴・集計を即座に描画する
-    if (targetId === "view-logs") {
-      canLogState.pendingStreamEntries = [];
-      if (el.canStatTxCount) el.canStatTxCount.textContent = canLogState.txTotal;
-      if (el.canStatRxCount) el.canStatRxCount.textContent = canLogState.rxTotal;
-      if (el.canStatIdCount) el.canStatIdCount.textContent = canLogState.knownIds.size;
-      renderCanSummaryTable();
-      renderCanWatchTable();
-      rebuildCanStreamTerminals();
-    }
-
-    // テレメトリ画面を開いた際にモジュール選択肢を更新
-    if (targetId === "view-telemetry") {
-      updateScopeModuleSelect();
-    }
-
-    // Sken技術資料タブを開いた際に初回のみiframeを読み込む
-    if (targetId === "view-sken-docs" && typeof initSkenDocsIfNeeded === "function") {
-      initSkenDocsIfNeeded();
-    }
-  }
-
-  el.menuItems.forEach(item => {
-    item.addEventListener("click", (e) => {
-      const targetId = item.getAttribute("data-target");
-      if (!targetId) return; // 外部リンクなどの場合は画面切り替えを行わない
-      e.preventDefault();
-      activateView(targetId);
+      // CANログ画面を開いた際に最新の履歴・集計を即座に描画する
+      if (targetId === "view-logs") {
+        canLogState.pendingStreamEntries = [];
+        if (el.canStatTxCount) el.canStatTxCount.textContent = canLogState.txTotal;
+        if (el.canStatRxCount) el.canStatRxCount.textContent = canLogState.rxTotal;
+        if (el.canStatIdCount) el.canStatIdCount.textContent = canLogState.knownIds.size;
+        renderCanSummaryTable();
+        renderCanWatchTable();
+        rebuildCanStreamTerminals();
+      }
     });
   });
 
@@ -254,19 +209,15 @@ document.addEventListener("DOMContentLoaded", () => {
       case "robomas_feedback":
         updateRobomasCardFeedback(msg.name, data);
         break;
+      case "robostride_feedback":
+        updateRobostrideCardFeedback(msg.name, data);
+        break;
       case "vesc_feedback":
         updateVescCardFeedback(msg.name, data);
         break;
 
-      case "gamepad_input":
-        // サーバーはブラウザ自身が送った入力も全クライアントへ転送するため、
-        // source を見ずに時刻を更新すると自分のエコーを"バックエンド取得中"と誤認して送信を止め、
-        // Python 側の入力が約1秒ごとにしか更新されなくなっていた。ネイティブ入力のときだけ更新する
-        if (msg.source !== "native") break;
-        window.backendGamepadLastReceived = Date.now();
-        if (typeof window.updateGamepadMonitorFromBackend === "function") {
-          window.updateGamepadMonitorFromBackend(msg.axes, msg.buttons);
-        }
+      case "sim_state":
+        handleSimStateUpdate(data);
         break;
 
       case "raw_can_frame": // システム全体のCANログ用
@@ -298,7 +249,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
       if (el.groupConnectionSlcan) {
-        el.groupConnectionSlcan.style.borderColor = data.error_message ? "var(--color-warning)" : "var(--success-color)";
+        el.groupConnectionSlcan.style.borderColor = data.error_message ? "var(--color-warning)" : "var(--color-success)";
         el.groupConnectionSlcan.style.boxShadow = "0 0 10px rgba(19, 115, 51, 0.1)";
       }
       if (data.error_message && data.error_message !== state.lastCanError) {
@@ -385,12 +336,6 @@ document.addEventListener("DOMContentLoaded", () => {
     return val >= 0x8000 ? val - 0x10000 : val;
   }
 
-  function readInt16BE(bytes, offset) {
-    if (bytes.length < offset + 2) return 0;
-    const val = ((bytes[offset] & 0xFF) << 8) | (bytes[offset + 1] & 0xFF);
-    return val >= 0x8000 ? val - 0x10000 : val;
-  }
-
   function escapeHtmlSimple(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -463,7 +408,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const CAN_WATCH_STORAGE_KEY = "altair_custom_can_watch_rules_v1";
   const canWatchState = {
     rules: [],
-    latestRx: new Map(), // idNum -> bytes[]
+    latestRx: new Map(),
   };
   try {
     const savedWatch = localStorage.getItem(CAN_WATCH_STORAGE_KEY);
@@ -498,137 +443,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const tbody = document.getElementById("can-watch-tbody");
     if (!tbody) return;
     if (canWatchState.rules.length === 0) {
-      if (canWatchState.lastRenderedKey !== "__empty__") {
-        canWatchState.lastRenderedKey = "__empty__";
-        tbody.innerHTML = `<tr class="can-empty-row"><td colspan="5">監視ルールを追加すると、受信フレームを数値変換して表示します。</td></tr>`;
-      }
+      tbody.innerHTML = `<tr class="can-empty-row"><td colspan="5">監視ルールを追加すると、受信フレームを数値変換して表示します。</td></tr>`;
       return;
     }
-    const rulesKey = JSON.stringify(canWatchState.rules);
-    if (canWatchState.lastRenderedKey !== rulesKey) {
-      canWatchState.lastRenderedKey = rulesKey;
-      tbody.innerHTML = canWatchState.rules.map((r, idx) => {
-        const idHex = `0x${r.idNum.toString(16).toUpperCase().padStart(3, "0")}`;
-        const bytes = canWatchState.latestRx.get(r.idNum);
-        const valStr = bytes ? decodeCanBytesBySpec(bytes, r.offset, r.dtype, r.scale) : null;
-        const disp = valStr !== null ? `${valStr}${r.unit ? " " + escapeHtmlSimple(r.unit) : ""}` : "未受信";
-        return `
-          <tr>
-            <td style="font-weight:600;">${escapeHtmlSimple(r.name)}</td>
-            <td><span class="can-id-badge">${idHex}</span></td>
-            <td style="font-size:11px; color:var(--text-muted);">byte[${r.offset}] ${escapeHtmlSimple(r.dtype)} ×${r.scale}</td>
-            <td class="can-watch-val" data-idx="${idx}" style="text-align:right; font-family:'Consolas', monospace; font-weight:600;">${disp}</td>
-            <td style="text-align:center;">
-              <button type="button" class="btn btn-secondary btn-xs btn-del-can-watch" data-idx="${idx}" title="削除" style="padding:2px 6px;">&times;</button>
-            </td>
-          </tr>`;
-      }).join("");
-      return;
-    }
-
-    // ルール構成が変わっていない場合は値セルの textContent のみを更新し、削除ボタンの DOM を保持する
-    const valCells = tbody.querySelectorAll(".can-watch-val");
-    valCells.forEach((cell) => {
-      const idx = parseInt(cell.getAttribute("data-idx"), 10);
-      const r = canWatchState.rules[idx];
-      if (!r) return;
+    tbody.innerHTML = canWatchState.rules.map((r, idx) => {
+      const idHex = `0x${r.idNum.toString(16).toUpperCase().padStart(3, "0")}`;
       const bytes = canWatchState.latestRx.get(r.idNum);
       const valStr = bytes ? decodeCanBytesBySpec(bytes, r.offset, r.dtype, r.scale) : null;
-      cell.textContent = valStr !== null ? `${valStr}${r.unit ? " " + r.unit : ""}` : "未受信";
-    });
+      const disp = valStr !== null ? `${valStr}${r.unit ? " " + escapeHtmlSimple(r.unit) : ""}` : "未受信";
+      return `
+        <tr>
+          <td style="font-weight:600;">${escapeHtmlSimple(r.name)}</td>
+          <td><span class="can-id-badge">${idHex}</span></td>
+          <td style="font-size:11px; color:var(--text-muted);">byte[${r.offset}] ${escapeHtmlSimple(r.dtype)} ×${r.scale}</td>
+          <td style="text-align:right; font-family:'Consolas', monospace; font-weight:600;">${disp}</td>
+          <td style="text-align:center;">
+            <button type="button" class="btn btn-secondary btn-xs btn-del-can-watch" data-idx="${idx}" title="削除" style="padding:2px 6px;">&times;</button>
+          </td>
+        </tr>`;
+    }).join("");
   }
 
-  function parseRobomasCanIds(mod) {
-    const model = mod.robomas?.motor_model || "m3508";
-    const raw = String(mod.base_id || "").trim();
-    if (!raw) return null;
-    let mid = NaN;
-    if (raw.toLowerCase().startsWith("0x")) {
-      const hexVal = parseInt(raw, 16);
-      if (model === "gm6020") {
-        if (hexVal >= 0x205 && hexVal <= 0x20B) mid = hexVal - 0x204;
-        else if (hexVal >= 1 && hexVal <= 7) mid = hexVal;
-      } else {
-        if (hexVal >= 0x201 && hexVal <= 0x208) mid = hexVal - 0x200;
-        else if (hexVal >= 1 && hexVal <= 8) mid = hexVal;
-      }
-    } else {
-      mid = parseInt(raw, 10);
-    }
-    const maxId = model === "gm6020" ? 7 : 8;
-    if (isNaN(mid) || mid < 1 || mid > maxId) return null;
-    if (model === "gm6020") {
-      return {
-        mid,
-        model,
-        txId: mid <= 4 ? 0x1FF : 0x2FF,
-        slot: (mid - 1) % 4,
-        rxId: 0x204 + mid,
-      };
-    }
-    return {
-      mid,
-      model,
-      txId: mid <= 4 ? 0x200 : 0x1FF,
-      slot: (mid - 1) % 4,
-      rxId: 0x200 + mid,
-    };
-  }
-
-  function resolveCanFrameInfo(idNum, bytes, dir = "") {
+  function resolveCanFrameInfo(idNum, bytes) {
     const modules = state.config?.modules || [];
-
-    // RoboMaster の RX フィードバックフレーム (0x201〜0x20B) を優先判定
-    if (dir !== "TX") {
-      for (const m of modules) {
-        if (m.type !== "robomas") continue;
-        const rm = parseRobomasCanIds(m);
-        if (!rm || idNum !== rm.rxId) continue;
-        let decoded = "";
-        if (bytes.length >= 6) {
-          const rawAngle = ((bytes[0] & 0xFF) << 8) | (bytes[1] & 0xFF);
-          const deg = ((rawAngle * 360.0) / 8192.0).toFixed(1);
-          const speedRpm = readInt16BE(bytes, 2);
-          const currentRaw = readInt16BE(bytes, 4);
-          const temp = bytes.length > 6 ? bytes[6] : 0;
-          decoded = `角度:${deg}° 速度:${speedRpm}rpm 電流:${currentRaw} 温度:${temp}℃`;
-        }
-        return {
-          moduleName: m.name,
-          label: `${m.name} / RMフィードバック(ID:${rm.mid})`,
-          decoded,
-        };
-      }
-    }
-
-    // RoboMaster の TX 集約指令フレーム (0x200 / 0x1FF / 0x2FF) を判定
-    if (dir !== "RX" && (idNum === 0x200 || idNum === 0x1FF || idNum === 0x2FF)) {
-      const matchedRm = [];
-      for (const m of modules) {
-        if (m.type !== "robomas") continue;
-        const rm = parseRobomasCanIds(m);
-        if (rm && rm.txId === idNum) {
-          matchedRm.push({ mod: m, rm });
-        }
-      }
-      if (matchedRm.length > 0) {
-        const names = matchedRm.map(x => x.mod.name).join(",");
-        let decoded = "";
-        if (bytes.length >= 8) {
-          decoded = matchedRm
-            .map(x => `${x.mod.name}:${readInt16BE(bytes, x.rm.slot * 2)}`)
-            .join(" ");
-        }
-        return {
-          moduleName: names,
-          label: `${names} / RM指令(0x${idNum.toString(16).toUpperCase()})`,
-          decoded,
-        };
-      }
-    }
-
     for (const m of modules) {
-      if (m.type === "robomas") continue;
       const baseId = parseInt(m.base_id, 16);
       if (isNaN(baseId)) continue;
 
@@ -730,7 +568,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const hexTokens = m[5].trim() ? m[5].trim().split(/\s+/) : [];
     const bytes = hexTokens.map(h => parseInt(h, 16) || 0);
     const timeStr = formatTimeWithMs(new Date());
-    const info = resolveCanFrameInfo(idNum, bytes, dir);
+    const info = resolveCanFrameInfo(idNum, bytes);
 
     return {
       dir,
@@ -1149,7 +987,7 @@ document.addEventListener("DOMContentLoaded", () => {
         data.push(b);
       }
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-        if (statusEl) statusEl.textContent = "エラー: バックエンド WebSocket が未接続です。";
+        if (statusEl) statusEl.textContent = "エラー: WebSocket が未接続です。";
         return;
       }
       const channel = chEl?.value || "default";
@@ -1204,56 +1042,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function appendTerminalLog(terminal, text, className = "") {
-    const previousLine = terminal.lastElementChild;
-    if (
-      terminal === el.behaviorTerminal &&
-      previousLine?.dataset.logText === text &&
-      previousLine.dataset.logClass === className
-    ) {
-      const repeatCount = Number(previousLine.dataset.repeatCount || 1) + 1;
-      previousLine.dataset.repeatCount = repeatCount;
-      let repeatBadge = previousLine.querySelector(".terminal-repeat-count");
-      if (!repeatBadge) {
-        repeatBadge = document.createElement("span");
-        repeatBadge.className = "terminal-repeat-count";
-        previousLine.appendChild(repeatBadge);
-      }
-      repeatBadge.textContent = ` (×${repeatCount})`;
-      terminal.scrollTop = terminal.scrollHeight;
-      return;
-    }
-
     const line = document.createElement("div");
     line.className = `terminal-line ${className}`;
-    if (terminal === el.behaviorTerminal) {
-      line.dataset.logText = text;
-      line.dataset.logClass = className;
-    }
-
-    const timestamp = `[${new Date().toLocaleTimeString()}] `;
-
-    // Python スタックトレースのパターン検出:
-    // 例: File "C:\path\to\script.py", line 481, in <module>
-    const traceRegex = /File\s+"([^"]+)",\s+line\s+(\d+)/;
-
-    if (traceRegex.test(text)) {
-      const escapeHtml = (str) =>
-        str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-      const rawEscaped = escapeHtml(text);
-      const replaced = rawEscaped.replace(
-        /File\s+&quot;([^&]+)&quot;,\s+line\s+(\d+)(?:,\s+in\s+([^<\r\n]+|&lt;[^&]+&gt;))?/g,
-        (match, filePath, lineNum, funcName) => {
-          const fileName = filePath.replace(/\\/g, "/").split("/").pop();
-          const fnPart = funcName ? `, in ${funcName}` : "";
-          return `<span class="traceback-link" data-file="${fileName}" data-line="${lineNum}" title="クリックして ${fileName} の ${lineNum} 行目をエディタで確認"><i class="fa-solid fa-code"></i> File "${fileName}", line ${lineNum}${fnPart}</span>`;
-        }
-      );
-      line.innerHTML = `<span style="opacity: 0.6;">${timestamp}</span>${replaced}`;
-    } else {
-      line.textContent = `${timestamp}${text}`;
-    }
-
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
     terminal.appendChild(line);
 
     // 最大300行に制限
@@ -1273,12 +1064,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
       renderModuleCards();
       updateCanFilterSelectOptions();
-      updateScopeModuleSelect();
-
-      if (state.config && state.config.control_rate_hz && el.selCanRate) {
-        el.selCanRate.value = String(state.config.control_rate_hz);
-      }
-      updateRateUsbHint();
     } catch (err) {
       console.error("モジュール設定のロードに失敗しました:", err);
     }
@@ -1312,6 +1097,8 @@ document.addEventListener("DOMContentLoaded", () => {
         contentHtml = renderSolenoidCardHtml(mod);
       } else if (mod.type === "robomas") {
         contentHtml = renderRobomasCardHtml(mod);
+      } else if (mod.type === "robostride") {
+        contentHtml = renderRobostrideCardHtml(mod);
       } else if (mod.type === "vesc") {
         contentHtml = renderVescCardHtml(mod);
       }
@@ -1531,6 +1318,53 @@ document.addEventListener("DOMContentLoaded", () => {
     `;
   }
 
+  // --- RobStrideカードレンダリングヘルパー ---
+  function getRobostrideModeMeta(mode) {
+    if (mode === "position") {
+      return { label: "位置制御 (CSP)", unit: "deg", min: -720, max: 720, step: 1 };
+    }
+    if (mode === "current") {
+      return { label: "電流制御", unit: "A", min: -20, max: 20, step: 0.1 };
+    }
+    if (mode === "mit") {
+      return { label: "MIT 運動制御", unit: "deg", min: -720, max: 720, step: 1 };
+    }
+    return { label: "速度制御", unit: "rpm", min: -300, max: 300, step: 1 };
+  }
+
+  function renderRobostrideCardHtml(mod) {
+    const rs = mod.robostride || {};
+    const model = String(rs.motor_model || "rs01").toUpperCase();
+    const mode = rs.control_mode || "speed";
+    const meta = getRobostrideModeMeta(mode);
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:12px; color:#94a3b8;">
+        <span>型番: <strong style="color:#e2e8f0;">${model}</strong> / ID: ${mod.base_id || "1"}</span>
+        <select class="form-input rs-mode-select" data-module="${mod.name}" id="rs-mode-${mod.name}" style="width:auto; padding:2px 6px; font-size:12px;">
+          <option value="speed" ${mode === "speed" ? "selected" : ""}>速度 (rpm)</option>
+          <option value="position" ${mode === "position" ? "selected" : ""}>位置 (deg)</option>
+          <option value="current" ${mode === "current" ? "selected" : ""}>電流 (A)</option>
+          <option value="mit" ${mode === "mit" ? "selected" : ""}>MIT (deg)</option>
+        </select>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+        <input type="range" class="range-robostride" data-module="${mod.name}" id="range-${mod.name}-rs" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="0" style="flex:1;">
+        <input type="number" class="form-input num-robostride" data-module="${mod.name}" id="num-${mod.name}-rs" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="0" style="width:84px; text-align:right;">
+        <span style="font-size:12px; color:#94a3b8; min-width:30px;">${meta.unit}</span>
+      </div>
+      <div style="display:flex; gap:6px; margin-bottom:8px;">
+        <button class="btn btn-secondary btn-sm btn-rs-zero" data-module="${mod.name}" style="flex:1;">ゼロ点設定</button>
+        <button class="btn btn-danger btn-sm btn-rs-stop" data-module="${mod.name}" style="flex:1;">停止</button>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:4px; font-size:11px; color:#cbd5e1; background:rgba(15,23,42,0.5); padding:6px; border-radius:6px;">
+        <div>角度: <span id="rs-fb-angle-${mod.name}">0.0°</span></div>
+        <div>速度: <span id="rs-fb-vel-${mod.name}">0.0 rad/s</span></div>
+        <div>トルク: <span id="rs-fb-torque-${mod.name}">0.00 Nm</span></div>
+        <div>温度: <span id="rs-fb-temp-${mod.name}">0.0°C</span></div>
+      </div>
+    `;
+  }
+
   // --- RoboMasterカードレンダリングヘルパー ---
   function getRobomasModeMeta(mode, model) {
     if (mode === "voltage") {
@@ -1655,56 +1489,6 @@ document.addEventListener("DOMContentLoaded", () => {
     `;
   }
 
-  // --- UI操作送信の継続送信タイマー管理 ---
-  function startModuleSendInterval(mod) {
-    stopModuleSendInterval(mod.name);
-    // 即時送信
-    if (mod.type === "mdd") {
-      sendMddTargetCommand(mod.name);
-    } else if (mod.type === "servo") {
-      sendServoAngleCommand(mod.name);
-    } else if (mod.type === "solenoid") {
-      sendSolenoidCommand(mod.name);
-    } else if (mod.type === "robomas") {
-      sendRobomasCommand(mod.name);
-    } else if (mod.type === "vesc") {
-      sendVescCommand(mod.name);
-    }
-
-    // 50ms (20Hz) 周期で最新のUI目標値を継続送信（手を離しても速度・目標値が維持される）
-    state.moduleSendIntervals[mod.name] = setInterval(() => {
-      if (!state.moduleSendToggles[mod.name]) {
-        stopModuleSendInterval(mod.name);
-        return;
-      }
-      if (mod.type === "mdd") {
-        sendMddTargetCommand(mod.name);
-      } else if (mod.type === "servo") {
-        sendServoAngleCommand(mod.name);
-      } else if (mod.type === "solenoid") {
-        sendSolenoidCommand(mod.name);
-      } else if (mod.type === "robomas") {
-        sendRobomasCommand(mod.name);
-      } else if (mod.type === "vesc") {
-        sendVescCommand(mod.name);
-      }
-    }, 50);
-  }
-
-  function stopModuleSendInterval(name) {
-    if (state.moduleSendIntervals && state.moduleSendIntervals[name]) {
-      clearInterval(state.moduleSendIntervals[name]);
-      delete state.moduleSendIntervals[name];
-    }
-  }
-
-  function stopAllModuleSendIntervals() {
-    if (!state.moduleSendIntervals) return;
-    Object.keys(state.moduleSendIntervals).forEach(name => {
-      stopModuleSendInterval(name);
-    });
-  }
-
   // --- モジュール操作イベントのバインディング ---
   function bindCardEvents(mod) {
     // UI操作送信トグルの状態変更イベント
@@ -1715,21 +1499,14 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       toggleSend.checked = state.moduleSendToggles[mod.name];
 
-      // もし既にON状態であれば継続送信タイマーを開始
-      if (state.moduleSendToggles[mod.name]) {
-        startModuleSendInterval(mod);
-      }
-
       toggleSend.addEventListener("change", (e) => {
         const isChecked = e.target.checked;
         state.moduleSendToggles[mod.name] = isChecked;
 
         if (isChecked) {
-          appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${mod.name} へのリアルタイムUI操作送信を有効にしました（20Hzで継続送信します）。`, "system-msg");
-          startModuleSendInterval(mod);
+          appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${mod.name} へのリアルタイムUI操作送信を有効にしました。`, "system-msg");
         } else {
           appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${mod.name} へのリアルタイムUI操作送信を無効にしました（目標値をゼロに安全停止します）。`, "system-msg");
-          stopModuleSendInterval(mod.name);
 
           // トグルOFF時は安全のために目標値を0に戻す
           if (mod.type === "mdd") {
@@ -2128,6 +1905,67 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         });
       }
+    } else if (mod.type === "robostride") {
+      const slider = document.getElementById(`range-${mod.name}-rs`);
+      const numInput = document.getElementById(`num-${mod.name}-rs`);
+      const modeSel = document.getElementById(`rs-mode-${mod.name}`);
+
+      const syncRsUi = (val) => {
+        const numVal = parseFloat(val) || 0;
+        if (slider) slider.value = numVal;
+        if (numInput) numInput.value = numVal;
+        if (state.moduleSendToggles[mod.name]) {
+          sendRobostrideCommand(mod.name, true);
+        }
+      };
+
+      if (slider) {
+        slider.addEventListener("input", (e) => syncRsUi(e.target.value));
+      }
+      if (numInput) {
+        numInput.addEventListener("change", (e) => syncRsUi(e.target.value));
+      }
+      if (modeSel) {
+        modeSel.addEventListener("change", (e) => {
+          const newMode = e.target.value;
+          if (!mod.robostride) mod.robostride = {};
+          mod.robostride.control_mode = newMode;
+          const meta = getRobostrideModeMeta(newMode);
+          if (slider) {
+            slider.min = meta.min;
+            slider.max = meta.max;
+            slider.step = meta.step;
+            slider.value = 0;
+          }
+          if (numInput) {
+            numInput.min = meta.min;
+            numInput.max = meta.max;
+            numInput.step = meta.step;
+            numInput.value = 0;
+          }
+          if (state.moduleSendToggles[mod.name]) {
+            sendRobostrideCommand(mod.name, true);
+          }
+        });
+      }
+
+      const btnZero = document.querySelector(`.btn-rs-zero[data-module="${mod.name}"]`);
+      if (btnZero) {
+        btnZero.addEventListener("click", () => {
+          if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+            state.ws.send(JSON.stringify({ type: "robostride_reset_zero", name: mod.name }));
+          }
+        });
+      }
+
+      const btnStop = document.querySelector(`.btn-rs-stop[data-module="${mod.name}"]`);
+      if (btnStop) {
+        btnStop.addEventListener("click", () => {
+          if (slider) slider.value = 0;
+          if (numInput) numInput.value = 0;
+          sendRobostrideCommand(mod.name, false);
+        });
+      }
     } else if (mod.type === "vesc") {
         const rangeEl = document.getElementById(`range-${mod.name}-vesc`);
         const numInput = document.getElementById(`vesc-input-${mod.name}`);
@@ -2288,6 +2126,35 @@ document.addEventListener("DOMContentLoaded", () => {
       valves: valves
     };
     state.ws.send(JSON.stringify(payload));
+  }
+
+  function sendRobostrideCommand(moduleName, enable = true) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const numInput = document.getElementById(`num-${moduleName}-rs`);
+    const slider = document.getElementById(`range-${moduleName}-rs`);
+    const modeSel = document.getElementById(`rs-mode-${moduleName}`);
+    const target = numInput ? parseFloat(numInput.value) || 0 : (slider ? parseFloat(slider.value) || 0 : 0);
+    const payload = {
+      type: "robostride_cmd",
+      name: moduleName,
+      target: target,
+      enable: enable
+    };
+    if (modeSel && modeSel.value) {
+      payload.mode = modeSel.value;
+    }
+    state.ws.send(JSON.stringify(payload));
+  }
+
+  function updateRobostrideCardFeedback(name, data) {
+    const angleEl = document.getElementById(`rs-fb-angle-${name}`);
+    const velEl = document.getElementById(`rs-fb-vel-${name}`);
+    const torqueEl = document.getElementById(`rs-fb-torque-${name}`);
+    const tempEl = document.getElementById(`rs-fb-temp-${name}`);
+    if (angleEl) angleEl.textContent = `${Number(data.position_deg || 0).toFixed(1)}°`;
+    if (velEl) velEl.textContent = `${Number(data.velocity_rad_s || 0).toFixed(2)} rad/s`;
+    if (torqueEl) torqueEl.textContent = `${Number(data.torque_nm || 0).toFixed(2)} Nm`;
+    if (tempEl) tempEl.textContent = `${Number(data.temperature || 0).toFixed(1)}°C`;
   }
 
   function sendRobomasCommand(moduleName) {
@@ -2483,20 +2350,10 @@ document.addEventListener("DOMContentLoaded", () => {
       requestAnimationFrame(flushMddCardFeedbackDOM);
     }
 
-    // オシロスコープ波形バッファへデータを転送
-    updateScopeData(name, data);
-
     // マイコン側のモード判定による自動リセット検知（全MDDの状態を個別に管理しピンポン発振を防止）
     if (typeof data.system_status !== 'undefined') {
       const prevStatus = state.mddStatuses[name];
       state.mddStatuses[name] = data.system_status;
-
-      if (!state.mddZeroCounts) state.mddZeroCounts = {};
-      if (data.system_status === 0) {
-        state.mddZeroCounts[name] = (state.mddZeroCounts[name] || 0) + 1;
-      } else {
-        state.mddZeroCounts[name] = 0;
-      }
 
       if (!state.isSendingParams) {
         const mddModules = (state.config?.modules || []).filter(m => m.type === "mdd");
@@ -2507,7 +2364,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (el.lblControlModeStatus) {
             el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-success">制御実行中 (Control Mode)</span>';
           }
-        } else if (data.system_status === 0 && (state.mddZeroCounts[name] >= 10) && (state.controlMode === "CONTROL" || prevStatus === 1)) {
+        } else if (data.system_status === 0 && (state.controlMode === "CONTROL" || prevStatus === 1)) {
           state.controlMode = "SETUP";
           if (el.lblControlModeStatus) {
             el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ未送信 (待機中)</span>';
@@ -2544,17 +2401,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   el.btnRefreshPorts.addEventListener("click", refreshPorts);
 
-  function updateRateUsbHint() {
-    if (!el.hintCanRateUsb || !el.selCanRate) return;
-    const isUsb = el.panelConnUsb && el.panelConnUsb.style.display !== "none";
-    const rate = parseInt(el.selCanRate.value, 10) || 100;
-    if (isUsb && rate > 100) {
-      el.hintCanRateUsb.style.display = "block";
-    } else {
-      el.hintCanRateUsb.style.display = "none";
-    }
-  }
-
   // Ethernet / USB 接続モードタブ切り替え
   if (el.tabModeEth && el.tabModeUsb) {
     el.tabModeEth.addEventListener("click", () => {
@@ -2562,7 +2408,6 @@ document.addEventListener("DOMContentLoaded", () => {
       el.tabModeUsb.className = "btn btn-sm btn-secondary";
       el.panelConnEth.style.display = "block";
       el.panelConnUsb.style.display = "none";
-      updateRateUsbHint();
     });
 
     el.tabModeUsb.addEventListener("click", () => {
@@ -2570,19 +2415,6 @@ document.addEventListener("DOMContentLoaded", () => {
       el.tabModeEth.className = "btn btn-sm btn-secondary";
       el.panelConnUsb.style.display = "block";
       el.panelConnEth.style.display = "none";
-      updateRateUsbHint();
-    });
-  }
-
-  // CAN 通信周期変更イベント
-  if (el.selCanRate) {
-    el.selCanRate.addEventListener("change", async () => {
-      const rate = parseInt(el.selCanRate.value, 10) || 100;
-      if (!state.config) state.config = { modules: [] };
-      state.config.control_rate_hz = rate;
-      updateRateUsbHint();
-      await saveConfigToServer();
-      appendTerminalLog(el.behaviorTerminal, `[SYSTEM] CAN通信周期を ${rate}Hz に変更しました`, "system-msg");
     });
   }
 
@@ -2713,14 +2545,14 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // パラメータ一括送信（Send Params）
+  // パラメータ送信 ＆ 全マイコン応答待機 ＆ 制御開始
   el.btnSendParams.addEventListener("click", async () => {
     state.isSendingParams = true;
     state.controlMode = "SENDING";
     if (el.lblControlModeStatus) {
       el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ送信・応答待機中...</span>';
     }
-    appendTerminalLog(el.behaviorTerminal, "制御パラメータを一括送信中 (マイコンの設定完了応答を待機)...");
+    appendTerminalLog(el.behaviorTerminal, "制御パラメータを送信し、全マイコンからの設定完了応答を待機しています...");
     try {
       const res = await fetch("/api/start_control", { method: "POST" });
       const data = await res.json();
@@ -2732,13 +2564,13 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${data.message}`, "system-msg");
         if (el.lblControlModeStatus) {
-          el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-success">パラメータ設定完了 (Ready)</span>';
+          el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-success">制御実行中 (Control Mode)</span>';
         }
         state.controlMode = "CONTROL";
       } else {
         state.controlMode = "SETUP";
         if (el.lblControlModeStatus) {
-          el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ未送信 (Setup Mode)</span>';
+          el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ未送信 (待機中)</span>';
         }
         appendTerminalLog(el.behaviorTerminal, `[ERROR] 送信失敗: ${data.message}`, "error-msg");
       }
@@ -2746,7 +2578,7 @@ document.addEventListener("DOMContentLoaded", () => {
       state.isSendingParams = false;
       state.controlMode = "SETUP";
       if (el.lblControlModeStatus) {
-        el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ未送信 (Setup Mode)</span>';
+        el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-warning">パラメータ未送信 (待機中)</span>';
       }
       appendTerminalLog(el.behaviorTerminal, `[ERROR] 通信失敗: ${err}`, "error-msg");
     }
@@ -2900,198 +2732,6 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // --- スクリプトコードエディタ ＆ スタックトレース該当行ジャンプ機能 ---
-  let currentEditorFile = "";
-  let currentEditorLine = 0;
-
-  const btnViewBehaviorCode = document.getElementById("btn-view-behavior-code");
-  const codeEditorModal = document.getElementById("code-editor-modal");
-  const codeEditorFilename = document.getElementById("code-editor-filename");
-  const codeEditorLineBadge = document.getElementById("code-editor-line-badge");
-  const codeEditorTextarea = document.getElementById("code-editor-textarea");
-  const codeEditorLinenums = document.getElementById("code-editor-linenums");
-  const codeEditorHighlight = document.getElementById("code-editor-highlight");
-  const codeEditorStatusText = document.getElementById("code-editor-status-text");
-  const btnCloseCodeEditor = document.getElementById("btn-close-code-editor");
-  const btnCancelCodeEditor = document.getElementById("btn-cancel-code-editor");
-  const btnEditorSave = document.getElementById("btn-editor-save");
-  const btnEditorOpenVscode = document.getElementById("btn-editor-open-vscode");
-
-  async function openCodeEditorModal(fileName, lineNum = 0) {
-    if (!fileName) {
-      fileName = el.selBehaviorScript ? el.selBehaviorScript.value : "";
-    }
-    if (!fileName) {
-      alert("表示するスクリプトファイルを選択してください。");
-      return;
-    }
-
-    const baseName = fileName.replace(/\\/g, "/").split("/").pop();
-    currentEditorFile = baseName;
-    currentEditorLine = parseInt(lineNum, 10) || 0;
-
-    if (codeEditorFilename) codeEditorFilename.textContent = baseName;
-    if (codeEditorLineBadge) {
-      if (currentEditorLine > 0) {
-        codeEditorLineBadge.textContent = `line ${currentEditorLine}`;
-        codeEditorLineBadge.style.display = "inline-block";
-      } else {
-        codeEditorLineBadge.style.display = "none";
-      }
-    }
-    if (codeEditorTextarea) codeEditorTextarea.value = "# コードを読み込み中...";
-    if (codeEditorModal) codeEditorModal.style.display = "flex";
-
-    try {
-      const res = await fetch(`/api/behavior/code?name=${encodeURIComponent(baseName)}`);
-      const data = await res.json();
-      if (!data.success) {
-        if (codeEditorTextarea) codeEditorTextarea.value = `# エラー: ${data.message}`;
-        return;
-      }
-
-      if (codeEditorTextarea) {
-        codeEditorTextarea.value = data.code;
-        updateLineNumbers(data.code, currentEditorLine);
-        setTimeout(() => {
-          scrollToEditorLine(currentEditorLine);
-        }, 50);
-      }
-      if (codeEditorStatusText) {
-        if (currentEditorLine > 0) {
-          codeEditorStatusText.textContent = `スクリプト: ${baseName} | エラー該当行: ${currentEditorLine} 行目 | Ctrl+S で保存`;
-        } else {
-          codeEditorStatusText.textContent = `スクリプト: ${baseName} | Ctrl+S で保存`;
-        }
-      }
-    } catch (err) {
-      if (codeEditorTextarea) codeEditorTextarea.value = `# 読み込み失敗: ${err.message}`;
-    }
-  }
-
-  function updateLineNumbers(codeText, errorLine = 0) {
-    if (!codeEditorLinenums) return;
-    const lines = codeText.split("\n");
-    const count = Math.max(1, lines.length);
-    let html = "";
-    for (let i = 1; i <= count; i++) {
-      const isErr = (i === errorLine);
-      html += `<div class="linenum-item ${isErr ? 'error-line' : ''}">${i}</div>`;
-    }
-    codeEditorLinenums.innerHTML = html;
-  }
-
-  function scrollToEditorLine(lineNum) {
-    if (!codeEditorTextarea || lineNum <= 0) {
-      if (codeEditorHighlight) codeEditorHighlight.style.display = "none";
-      return;
-    }
-    const lineHeight = 20;
-    const targetScroll = Math.max(0, (lineNum - 1) * lineHeight - 100);
-    codeEditorTextarea.scrollTop = targetScroll;
-
-    if (codeEditorHighlight) {
-      codeEditorHighlight.style.display = "block";
-      const topPos = 12 + (lineNum - 1) * lineHeight - codeEditorTextarea.scrollTop;
-      codeEditorHighlight.style.top = `${topPos}px`;
-    }
-  }
-
-  function updateHighlightPosition() {
-    if (!codeEditorTextarea || !codeEditorHighlight || currentEditorLine <= 0) return;
-    const lineHeight = 20;
-    const topPos = 12 + (currentEditorLine - 1) * lineHeight - codeEditorTextarea.scrollTop;
-    codeEditorHighlight.style.top = `${topPos}px`;
-  }
-
-  async function saveEditorCode() {
-    if (!currentEditorFile || !codeEditorTextarea) return;
-    if (codeEditorStatusText) codeEditorStatusText.textContent = "保存処理中...";
-    try {
-      const res = await fetch("/api/behavior/code", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: currentEditorFile, code: codeEditorTextarea.value })
-      });
-      const data = await res.json();
-      if (data.success) {
-        if (codeEditorStatusText) {
-          codeEditorStatusText.textContent = `保存完了 (${new Date().toLocaleTimeString()})`;
-        }
-        appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${data.message}`, "system-msg");
-      } else {
-        if (codeEditorStatusText) codeEditorStatusText.textContent = `保存失敗: ${data.message}`;
-      }
-    } catch (err) {
-      if (codeEditorStatusText) codeEditorStatusText.textContent = `通信エラー: ${err.message}`;
-    }
-  }
-
-  async function openEditorInVscode() {
-    if (!currentEditorFile) return;
-    try {
-      const res = await fetch("/api/behavior/open_vscode", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: currentEditorFile, line: currentEditorLine || 1 })
-      });
-      const data = await res.json();
-      if (data.success) {
-        appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${data.message}`, "system-msg");
-      } else {
-        appendTerminalLog(el.behaviorTerminal, `[WARN] ${data.message}`, "error-msg");
-      }
-    } catch (err) {
-      console.error("VSCode起動リクエストエラー:", err);
-    }
-  }
-
-  function closeCodeEditorModal() {
-    if (codeEditorModal) codeEditorModal.style.display = "none";
-  }
-
-  if (btnViewBehaviorCode) {
-    btnViewBehaviorCode.addEventListener("click", () => {
-      openCodeEditorModal(el.selBehaviorScript ? el.selBehaviorScript.value : "", 0);
-    });
-  }
-
-  if (btnCloseCodeEditor) btnCloseCodeEditor.addEventListener("click", closeCodeEditorModal);
-  if (btnCancelCodeEditor) btnCancelCodeEditor.addEventListener("click", closeCodeEditorModal);
-  if (btnEditorSave) btnEditorSave.addEventListener("click", saveEditorCode);
-  if (btnEditorOpenVscode) btnEditorOpenVscode.addEventListener("click", openEditorInVscode);
-
-  if (codeEditorTextarea) {
-    codeEditorTextarea.addEventListener("scroll", () => {
-      if (codeEditorLinenums) {
-        codeEditorLinenums.scrollTop = codeEditorTextarea.scrollTop;
-      }
-      updateHighlightPosition();
-    });
-    codeEditorTextarea.addEventListener("input", () => {
-      updateLineNumbers(codeEditorTextarea.value, currentEditorLine);
-    });
-    codeEditorTextarea.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-        e.preventDefault();
-        saveEditorCode();
-      }
-    });
-  }
-
-  // ターミナル内のスタックトレースリンククリックの委譲処理
-  if (el.behaviorTerminal) {
-    el.behaviorTerminal.addEventListener("click", (e) => {
-      const link = e.target.closest(".traceback-link");
-      if (link) {
-        e.preventDefault();
-        const fName = link.getAttribute("data-file");
-        const lNum = parseInt(link.getAttribute("data-line"), 10) || 0;
-        openCodeEditorModal(fName, lNum);
-      }
-    });
-  }
-
   // プロファイルのロード（グローバル関数化）
   window.loadProfile = async (name) => {
     appendTerminalLog(el.behaviorTerminal, `プロファイル '${name}' をロード中...`);
@@ -3212,14 +2852,6 @@ document.addEventListener("DOMContentLoaded", () => {
         appendTerminalLog(el.behaviorTerminal, `[SYSTEM] ${data.message}`, "system-msg");
       } else {
         appendTerminalLog(el.behaviorTerminal, `[ERROR] ${data.message}`, "error-msg");
-        // 構文エラーなどの行番号が含まれている場合は自動でエディタを開いて該当行をハイライト
-        const lineMatch = data.message.match(/line\s+(\d+)/);
-        if (lineMatch) {
-          const errLine = parseInt(lineMatch[1], 10) || 0;
-          setTimeout(() => {
-            openCodeEditorModal(script, errLine);
-          }, 200);
-        }
       }
     } catch (err) {
       appendTerminalLog(el.behaviorTerminal, `[ERROR] 通信エラー: ${err}`, "error-msg");
@@ -3274,6 +2906,7 @@ document.addEventListener("DOMContentLoaded", () => {
     servo: { name: "Servo1", base_id: "0x100" },
     solenoid: { name: "SV1", base_id: "0x300" },
     robomas: { name: "RM1", base_id: "1" },
+    robostride: { name: "RS1", base_id: "1" },
     vesc: { name: "VESC1", base_id: "0x64" }
   };
   const DEFAULT_MODULE_NAMES = new Set(Object.values(MODULE_TYPE_DEFAULTS).map(d => d.name));
@@ -3281,9 +2914,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function updateModalTypeUi(type) {
     const isRobomas = type === "robomas";
+    const isRobostride = type === "robostride";
     const isVesc = type === "vesc";
     if (el.modalRobomasGroup) {
       el.modalRobomasGroup.style.display = isRobomas ? "block" : "none";
+    }
+    if (el.modalRobostrideGroup) {
+      el.modalRobostrideGroup.style.display = isRobostride ? "block" : "none";
     }
     if (el.modalVescGroup) {
       el.modalVescGroup.style.display = isVesc ? "block" : "none";
@@ -3291,12 +2928,14 @@ document.addEventListener("DOMContentLoaded", () => {
     if (el.modalIdLabel) {
       el.modalIdLabel.textContent = isRobomas
         ? "Motor ID (1〜8, GM6020は1〜7)"
-        : isVesc
-          ? "VESC ID (0x64, 0x65, ...)"
-          : "Base CAN ID (Hex形式)";
+        : isRobostride
+          ? "Motor ID (1〜127)"
+          : isVesc
+            ? "VESC ID (0x64, 0x65, ...)"
+            : "Base CAN ID (Hex形式)";
     }
     if (el.modalModuleId) {
-      el.modalModuleId.placeholder = isRobomas ? "例: 1" : isVesc ? "例: 0x64" : "例: 0x200";
+      el.modalModuleId.placeholder = (isRobomas || isRobostride) ? "例: 1" : isVesc ? "例: 0x64" : "例: 0x200";
     }
   }
 
@@ -3428,6 +3067,13 @@ document.addEventListener("DOMContentLoaded", () => {
             mod.robomas.motor_model = rmModel;
             mod.robomas.control_mode = rmMode;
           }
+        } else if (type === "robostride") {
+          const rsModel = el.modalRobostrideModel ? el.modalRobostrideModel.value : "rs01";
+          const rsMode = el.modalRobostrideMode ? el.modalRobostrideMode.value : "speed";
+          mod.robostride = {
+            motor_model: rsModel,
+            control_mode: rsMode
+          };
         }
       }
     } else {
@@ -3458,6 +3104,13 @@ document.addEventListener("DOMContentLoaded", () => {
           max_speed_rpm: 300.0,
           max_output: rmModel === "gm6020" && rmMode !== "current" ? 25000.0 : 10000.0,
           direction: 1
+        };
+      } else if (type === "robostride") {
+        const rsModel = el.modalRobostrideModel ? el.modalRobostrideModel.value : "rs01";
+        const rsMode = el.modalRobostrideMode ? el.modalRobostrideMode.value : "speed";
+        newMod.robostride = {
+          motor_model: rsModel,
+          control_mode: rsMode
         };
       } else if (type === "vesc") {
         const vModel = el.modalVescModel ? el.modalVescModel.value : "m2006";
@@ -3497,7 +3150,7 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify(state.config)
       });
       const data = await res.json();
-      appendTerminalLog(el.behaviorTerminal, `モジュールを追加しました: ${data.message}`);
+      appendTerminalLog(el.behaviorTerminal, `モジュール設定を保存しました: ${data.message}`);
 
       closeModal();
       await loadConfigAndRender();
@@ -3509,27 +3162,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // 非常停止
   el.btnEmergencyStop.addEventListener("click", async () => {
     appendTerminalLog(el.behaviorTerminal, "🚨 [EMERGENCY STOP] 非常停止コマンドを発行しました！", "error-msg");
-    // 全モジュールのUI継続送信タイマーを停止
-    stopAllModuleSendIntervals();
-    Object.keys(state.moduleSendToggles).forEach(name => {
-      state.moduleSendToggles[name] = false;
-      const toggle = document.getElementById(`toggle-send-${name}`);
-      if (toggle) toggle.checked = false;
-    });
-
     // 全指令を停止するために WebSocket に停止要求を一括送信
     state.config.modules.forEach(mod => {
       if (mod.type === "mdd") {
-        for (let i = 1; i <= 4; i++) {
-          const slider = document.getElementById(`range-${mod.name}-m${i}`);
-          const valEl = document.getElementById(`val-${mod.name}-m${i}`);
-          if (slider) slider.value = 0;
-          if (valEl) {
-            const mode = mod.parameters?.[`m${i}`]?.mode ?? 0;
-            const unit = mode === 0 ? "rps" : mode === 1 ? "deg" : "mm";
-            valEl.textContent = `0.0 ${unit}`;
-          }
-        }
         if (state.ws && state.ws.readyState === WebSocket.OPEN) {
           state.ws.send(JSON.stringify({ type: "mdd_cmd", name: mod.name, targets: [0, 0, 0, 0] }));
         }
@@ -3543,8 +3178,15 @@ document.addEventListener("DOMContentLoaded", () => {
         if (slider) slider.value = 0;
         if (numInput) numInput.value = 0;
         if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-          const stopMode = mod.robomas?.motor_model === "gm6020" ? "voltage" : "current";
-          state.ws.send(JSON.stringify({ type: "robomas_cmd", name: mod.name, target: 0, mode: stopMode }));
+          state.ws.send(JSON.stringify({ type: "robomas_cmd", name: mod.name, target: 0, mode: "current" }));
+        }
+      } else if (mod.type === "robostride") {
+        const slider = document.getElementById(`range-${mod.name}-rs`);
+        const numInput = document.getElementById(`num-${mod.name}-rs`);
+        if (slider) slider.value = 0;
+        if (numInput) numInput.value = 0;
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: "robostride_cmd", name: mod.name, target: 0, mode: "current", enable: false }));
         }
       } else if (mod.type === "vesc") {
         const slider = document.getElementById(`range-${mod.name}-vesc`);
@@ -3557,16 +3199,8 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
 
-    // 非常停止 API の呼び出し (全モータ即時停止 + パラメータ設定モードへリセット)
-    try {
-      await fetch("/api/system/emergency_stop", { method: "POST" });
-    } catch (err) {
-      console.error("非常停止API呼び出しエラー:", err);
-    }
-    state.controlMode = "SETUP";
-    if (el.lblControlModeStatus) {
-      el.lblControlModeStatus.innerHTML = 'ステータス: <span class="badge badge-danger">非常停止 (待機中)</span>';
-    }
+    // 動作プログラムの強制終了
+    await fetch("/api/behavior/stop", { method: "POST" });
   });
 
   // 設定保存用APIの呼び出し
@@ -3582,515 +3216,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // --- 13. 初期化処理の実行 (並列フェッチで初期画面描画を高速化) ---
+  // --- 13. 初期化処理の実行 ---
   connectWebSocket();
-  Promise.allSettled([
-    loadConfigAndRender(),
-    refreshPorts(),
-    refreshProfiles(),
-    refreshBehaviors()
-  ]).catch(err => console.error("初期化データ取得エラー:", err));
-
-  // GitHub Releases アップデート確認・適用 ＆ デスクトップメニューバー制御
-  const lblAppVersion = document.getElementById("lbl-app-version");
-  const lblSidebarVersion = document.getElementById("lbl-sidebar-version");
-  const lblAboutVer = document.getElementById("lbl-about-ver");
-  const btnCheckUpdate = document.getElementById("btn-check-update");
-  const btnApplyUpdate = document.getElementById("btn-apply-update");
-  const btnReportIssue = document.getElementById("btn-report-issue");
-  const btnHelpInfo = document.getElementById("btn-help-info");
-
-  // アップデート確認モーダル要素
-  const updateModal = document.getElementById("update-check-modal");
-  const btnCloseUpdateModal = document.getElementById("btn-close-update-modal");
-  const btnCancelUpdateModal = document.getElementById("btn-cancel-update-modal");
-  const btnExecUpdateModal = document.getElementById("btn-exec-update-modal");
-  const btnRestartNow = document.getElementById("btn-restart-now");
-  const lblModalCurVer = document.getElementById("lbl-modal-cur-ver");
-  const lblModalLatestVer = document.getElementById("lbl-modal-latest-ver");
-  const lblUpdateModalMsg = document.getElementById("lbl-update-modal-msg");
-  const boxUpdateReleaseNotes = document.getElementById("box-update-release-notes");
-  const progressContainer = document.getElementById("update-progress-container");
-  const progressSpinner = document.getElementById("update-progress-spinner");
-  const progressStep = document.getElementById("update-progress-step");
-  const progressTimer = document.getElementById("update-progress-timer");
-  const progressBarFill = document.getElementById("update-progress-bar-fill");
-  const progressDetail = document.getElementById("update-progress-detail");
-
-  // ヘルプ / 権利情報モーダル要素
-  const helpAboutModal = document.getElementById("help-about-modal");
-  const btnCloseHelpModal = document.getElementById("btn-close-help-modal");
-  const btnOkHelpModal = document.getElementById("btn-ok-help-modal");
-  const btnOpenHelp = document.getElementById("btn-open-help");
-  const btnAppUninstall = document.getElementById("btn-app-uninstall");
-
-  if (btnOpenHelp && helpAboutModal) {
-    btnOpenHelp.addEventListener("click", () => helpAboutModal.classList.add("active"));
-  }
-
-  if (btnAppUninstall) {
-    btnAppUninstall.addEventListener("click", async () => {
-      if (!confirm("Altair_module_system_control をアンインストールしますか？\nWindowsのアンインストーラーを起動します。")) {
-        return;
-      }
-      try {
-        const res = await fetch("/api/system/uninstall", { method: "POST" });
-        const data = await res.json();
-        alert(data.message);
-        if (data.success && helpAboutModal) {
-          helpAboutModal.classList.remove("active");
-        }
-      } catch (err) {
-        alert("アンインストーラーの起動要求に失敗しました: " + err);
-      }
-    });
-  }
-
-  async function openExternalUrl(url) {
-    try {
-      await fetch("/api/open_url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url })
-      });
-    } catch (_) {
-      window.open(url, "_blank");
-    }
-  }
-
-  // Sken 技術資料の埋め込みビュー制御・外部リンククリックイベント
-  const SKEN_DOCS_URL = "https://altairu.github.io/sken_training_materials/";
-  const skenDocsIframe = document.getElementById("sken-docs-iframe");
-  const skenDocsStatus = document.getElementById("sken-docs-status");
-  const skenDocsStatusText = document.getElementById("sken-docs-status-text");
-  const btnSkenHome = document.getElementById("btn-sken-home");
-  const btnSkenReload = document.getElementById("btn-sken-reload");
-
-  function loadSkenDocsUrl(url) {
-    if (!skenDocsIframe) return;
-    if (skenDocsStatus && skenDocsStatusText) {
-      if (navigator.onLine === false) {
-        skenDocsStatusText.textContent = "オフラインのため技術資料を読み込めません。インターネット接続を確認してください。";
-      } else {
-        skenDocsStatusText.textContent = "Sken 技術資料を読み込み中です...";
-      }
-      skenDocsStatus.classList.add("visible");
-    }
-    skenDocsIframe.dataset.loaded = "true";
-    skenDocsIframe.src = url;
-  }
-
-  function initSkenDocsIfNeeded() {
-    if (!skenDocsIframe) return;
-    if (skenDocsIframe.dataset.loaded !== "true") {
-      loadSkenDocsUrl(SKEN_DOCS_URL);
-    }
-  }
-
-  if (skenDocsIframe) {
-    skenDocsIframe.addEventListener("load", () => {
-      if (skenDocsStatus) {
-        skenDocsStatus.classList.remove("visible");
-      }
-    });
-  }
-
-  if (btnSkenHome) {
-    btnSkenHome.addEventListener("click", () => {
-      loadSkenDocsUrl(SKEN_DOCS_URL);
-    });
-  }
-
-  if (btnSkenReload) {
-    btnSkenReload.addEventListener("click", () => {
-      if (!skenDocsIframe) return;
-      try {
-        skenDocsIframe.contentWindow.location.reload();
-      } catch (_) {
-        loadSkenDocsUrl(skenDocsIframe.src || SKEN_DOCS_URL);
-      }
-    });
-  }
-
-  document.querySelectorAll(".link-view-sken-docs").forEach(elBtn => {
-    elBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      activateView("view-sken-docs");
-    });
-  });
-
-  document.querySelectorAll(".link-open-sken-docs, #btn-modal-open-sken").forEach(elBtn => {
-    elBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      openExternalUrl(SKEN_DOCS_URL);
-    });
-  });
-
-  let updateTimerInterval = null;
-
-  async function triggerAppRestart() {
-    if (progressStep) progressStep.textContent = "アプリを再起動中...";
-    if (progressDetail) progressDetail.textContent = "新しいプロセスを起動しています。まもなく画面が再読み込みされます...";
-    if (btnRestartNow) {
-      btnRestartNow.disabled = true;
-      btnRestartNow.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> 再起動中...`;
-    }
-
-    try {
-      await fetch("/api/system/restart", { method: "POST" });
-    } catch (_) {
-      // サーバープロセスが終了するとfetchがエラーになる場合があるが正常
-    }
-
-    // サーバーが新プロセスで立ち上がるまでポーリングし、応答があれば画面をリロード
-    let pollCount = 0;
-    const pollInterval = setInterval(async () => {
-      pollCount++;
-      try {
-        const res = await fetch("/api/update/check", { cache: "no-store" });
-        if (res.ok) {
-          clearInterval(pollInterval);
-          window.location.reload();
-        }
-      } catch (_) {
-        // まだ起動準備中
-      }
-      if (pollCount > 30) {
-        clearInterval(pollInterval);
-        if (progressDetail) {
-          progressDetail.textContent = "再起動に時間がかかっています。手動でアプリを起動してください。";
-        }
-      }
-    }, 1000);
-  }
-
-  async function executeSelfUpdate() {
-    // モーダルが閉じていれば開く
-    if (updateModal && !updateModal.classList.contains("active")) {
-      updateModal.classList.add("active");
-    }
-
-    if (!confirm("GitHub Releases から最新バージョンをダウンロードして更新しますか？\n更新完了後、アプリは自動で再起動されます。")) {
-      return;
-    }
-
-    // UI状態を更新中へ切り替え
-    if (btnApplyUpdate) btnApplyUpdate.disabled = true;
-    if (btnExecUpdateModal) btnExecUpdateModal.style.display = "none";
-    if (btnCancelUpdateModal) {
-      btnCancelUpdateModal.disabled = true;
-      btnCancelUpdateModal.textContent = "更新処理中...";
-    }
-    if (btnCloseUpdateModal) btnCloseUpdateModal.disabled = true;
-    if (btnRestartNow) btnRestartNow.style.display = "none";
-
-    // プログレスインジケーター表示
-    if (progressContainer) {
-      progressContainer.style.display = "block";
-    }
-    if (progressSpinner) {
-      progressSpinner.className = "fa-solid fa-circle-notch fa-spin";
-      progressSpinner.style.color = "var(--color-primary, #3b82f6)";
-    }
-    if (progressStep) progressStep.textContent = "最新バイナリをダウンロード中 (1/3)";
-    if (progressBarFill) {
-      progressBarFill.className = "update-progress-bar-fill indeterminate";
-      progressBarFill.style.width = "100%";
-    }
-    if (progressTimer) progressTimer.textContent = "0s";
-    if (progressDetail) {
-      progressDetail.textContent = "GitHub Releases から最新バイナリを受信しています...";
-    }
-    if (lblUpdateModalMsg) {
-      lblUpdateModalMsg.textContent = "ダウンロードと適用を実行しています。しばらくお待ちください...";
-    }
-
-    appendTerminalLog(el.behaviorTerminal, "[UPDATE] 最新バイナリをダウンロードして適用中...", "system-msg");
-
-    // 経過秒数タイマー開始（フリーズしていないことの明示）
-    let elapsedSeconds = 0;
-    if (updateTimerInterval) clearInterval(updateTimerInterval);
-    updateTimerInterval = setInterval(() => {
-      elapsedSeconds++;
-      if (progressTimer) progressTimer.textContent = `${elapsedSeconds}s`;
-
-      if (elapsedSeconds >= 4 && elapsedSeconds < 10) {
-        if (progressStep) progressStep.textContent = "バイナリを受信中... (1/3)";
-        if (progressDetail) progressDetail.textContent = "GitHub からデータをダウンロードしています。ネットワーク状況により数十秒かかる場合があります...";
-      } else if (elapsedSeconds >= 10 && elapsedSeconds < 25) {
-        if (progressStep) progressStep.textContent = "データ受信・検証中... (2/3)";
-        if (progressDetail) progressDetail.textContent = "大きなアセットをダウンロード中です。処理は正常に進行しています...";
-      } else if (elapsedSeconds >= 25) {
-        if (progressStep) progressStep.textContent = "ファイルを展開・置換中... (2/3)";
-        if (progressDetail) progressDetail.textContent = "アーカイブの展開と実行ファイルの安全な置換を行っています...";
-      }
-    }, 1000);
-
-    try {
-      const res = await fetch("/api/update/apply", { method: "POST" });
-      const data = await res.json();
-      clearInterval(updateTimerInterval);
-
-      if (data.success && data.updated) {
-        // アップデート成功
-        appendTerminalLog(el.behaviorTerminal, `[UPDATE] ${data.message}`, "system-msg");
-        if (lblUpdateModalMsg) lblUpdateModalMsg.textContent = data.message;
-        if (progressSpinner) {
-          progressSpinner.className = "fa-solid fa-circle-check";
-          progressSpinner.style.color = "#10b981";
-        }
-        if (progressStep) progressStep.textContent = "アップデート完了 (3/3)";
-        if (progressBarFill) {
-          progressBarFill.className = "update-progress-bar-fill success";
-          progressBarFill.style.width = "100%";
-        }
-
-        if (btnRestartNow) {
-          btnRestartNow.style.display = "inline-flex";
-          btnRestartNow.disabled = false;
-          btnRestartNow.innerHTML = `<i class="fa-solid fa-rotate-right"></i> 今すぐ再起動`;
-          btnRestartNow.onclick = () => {
-            clearInterval(countdownInterval);
-            triggerAppRestart();
-          };
-        }
-
-        // 2秒カウントダウン後に自動再起動
-        let count = 2;
-        if (progressDetail) {
-          progressDetail.textContent = `${count}秒後にアプリを自動再起動します...`;
-        }
-        const countdownInterval = setInterval(() => {
-          count--;
-          if (count > 0) {
-            if (progressDetail) {
-              progressDetail.textContent = `${count}秒後にアプリを自動再起動します...`;
-            }
-          } else {
-            clearInterval(countdownInterval);
-            triggerAppRestart();
-          }
-        }, 1000);
-
-      } else if (data.success && !data.updated) {
-        // すでに最新
-        appendTerminalLog(el.behaviorTerminal, `[UPDATE] ${data.message}`, "system-msg");
-        if (lblUpdateModalMsg) lblUpdateModalMsg.textContent = data.message;
-        if (progressSpinner) {
-          progressSpinner.className = "fa-solid fa-circle-info";
-          progressSpinner.style.color = "#3b82f6";
-        }
-        if (progressStep) progressStep.textContent = "すでに最新バージョンです";
-        if (progressBarFill) {
-          progressBarFill.className = "update-progress-bar-fill success";
-        }
-        if (progressDetail) progressDetail.textContent = data.message;
-        if (btnCancelUpdateModal) {
-          btnCancelUpdateModal.disabled = false;
-          btnCancelUpdateModal.textContent = "閉じる";
-        }
-        if (btnCloseUpdateModal) btnCloseUpdateModal.disabled = false;
-
-      } else {
-        // エラー
-        appendTerminalLog(el.behaviorTerminal, `[ERROR] ${data.message}`, "error-msg");
-        if (lblUpdateModalMsg) lblUpdateModalMsg.textContent = `エラー: ${data.message}`;
-        if (progressSpinner) {
-          progressSpinner.className = "fa-solid fa-circle-xmark";
-          progressSpinner.style.color = "#ef4444";
-        }
-        if (progressStep) progressStep.textContent = "アップデート失敗";
-        if (progressBarFill) {
-          progressBarFill.className = "update-progress-bar-fill error";
-        }
-        if (progressDetail) progressDetail.textContent = data.message;
-        if (btnApplyUpdate) btnApplyUpdate.disabled = false;
-        if (btnExecUpdateModal) {
-          btnExecUpdateModal.style.display = "inline-flex";
-          btnExecUpdateModal.disabled = false;
-        }
-        if (btnCancelUpdateModal) {
-          btnCancelUpdateModal.disabled = false;
-          btnCancelUpdateModal.textContent = "閉じる";
-        }
-        if (btnCloseUpdateModal) btnCloseUpdateModal.disabled = false;
-      }
-    } catch (err) {
-      clearInterval(updateTimerInterval);
-      appendTerminalLog(el.behaviorTerminal, `[ERROR] アップデート適用エラー: ${err}`, "error-msg");
-      if (lblUpdateModalMsg) lblUpdateModalMsg.textContent = `通信エラー: ${err}`;
-      if (progressSpinner) {
-        progressSpinner.className = "fa-solid fa-circle-xmark";
-        progressSpinner.style.color = "#ef4444";
-      }
-      if (progressStep) progressStep.textContent = "アップデート失敗";
-      if (progressBarFill) {
-        progressBarFill.className = "update-progress-bar-fill error";
-      }
-      if (progressDetail) progressDetail.textContent = String(err);
-      if (btnApplyUpdate) btnApplyUpdate.disabled = false;
-      if (btnExecUpdateModal) {
-        btnExecUpdateModal.style.display = "inline-flex";
-        btnExecUpdateModal.disabled = false;
-      }
-      if (btnCancelUpdateModal) {
-        btnCancelUpdateModal.disabled = false;
-        btnCancelUpdateModal.textContent = "閉じる";
-      }
-      if (btnCloseUpdateModal) btnCloseUpdateModal.disabled = false;
-    }
-  }
-
-  async function checkAppUpdate(manual = false) {
-    if (manual && updateModal) {
-      if (lblModalLatestVer) lblModalLatestVer.textContent = "確認中...";
-      if (lblUpdateModalMsg) lblUpdateModalMsg.textContent = "GitHub Releases に問い合わせています...";
-      if (boxUpdateReleaseNotes) boxUpdateReleaseNotes.style.display = "none";
-      if (btnExecUpdateModal) btnExecUpdateModal.style.display = "none";
-      if (btnRestartNow) btnRestartNow.style.display = "none";
-      if (progressContainer) progressContainer.style.display = "none";
-      if (btnCancelUpdateModal) {
-        btnCancelUpdateModal.disabled = false;
-        btnCancelUpdateModal.textContent = "閉じる";
-      }
-      if (btnCloseUpdateModal) btnCloseUpdateModal.disabled = false;
-      updateModal.classList.add("active");
-    }
-
-    try {
-      const res = await fetch("/api/update/check");
-      const data = await res.json();
-      if (data.current_version) {
-        const vText = `v${data.current_version}`;
-        if (lblAppVersion && lblAppVersion.textContent !== vText) lblAppVersion.textContent = vText;
-        if (lblSidebarVersion && lblSidebarVersion.textContent !== vText) lblSidebarVersion.textContent = vText;
-        if (lblAboutVer && lblAboutVer.textContent !== vText) lblAboutVer.textContent = vText;
-        if (lblModalCurVer && lblModalCurVer.textContent !== vText) lblModalCurVer.textContent = vText;
-      }
-      if (lblModalLatestVer && data.latest_version) {
-        lblModalLatestVer.textContent = `v${data.latest_version}`;
-      }
-      if (lblUpdateModalMsg && data.message) {
-        lblUpdateModalMsg.textContent = data.message;
-      }
-      if (boxUpdateReleaseNotes) {
-        if (data.release_notes && data.release_notes.trim().length > 0) {
-          boxUpdateReleaseNotes.textContent = data.release_notes;
-          boxUpdateReleaseNotes.style.display = "block";
-        } else {
-          boxUpdateReleaseNotes.style.display = "none";
-        }
-      }
-
-      if (data.update_available) {
-        if (btnApplyUpdate) {
-          btnApplyUpdate.style.display = "inline-flex";
-          btnApplyUpdate.innerHTML = `<i class="fa-solid fa-cloud-arrow-down"></i> v${data.latest_version} へ更新`;
-        }
-        if (btnExecUpdateModal) {
-          btnExecUpdateModal.style.display = "inline-flex";
-        }
-        appendTerminalLog(el.behaviorTerminal, `[UPDATE] ${data.message}`, "system-msg");
-      } else if (manual) {
-        appendTerminalLog(el.behaviorTerminal, `[UPDATE] ${data.message}`, "system-msg");
-      }
-    } catch (err) {
-      if (lblUpdateModalMsg) {
-        lblUpdateModalMsg.textContent = `アップデート確認に失敗しました: ${err}`;
-      }
-      if (manual) {
-        appendTerminalLog(el.behaviorTerminal, `[ERROR] アップデート確認エラー: ${err}`, "error-msg");
-      }
-    }
-  }
-
-  if (btnCheckUpdate) {
-    btnCheckUpdate.addEventListener("click", () => checkAppUpdate(true));
-  }
-  if (btnApplyUpdate) {
-    btnApplyUpdate.addEventListener("click", executeSelfUpdate);
-  }
-  if (btnExecUpdateModal) {
-    btnExecUpdateModal.addEventListener("click", executeSelfUpdate);
-  }
-  if (btnCloseUpdateModal && updateModal) {
-    btnCloseUpdateModal.addEventListener("click", () => {
-      if (btnCloseUpdateModal.disabled) return;
-      updateModal.classList.remove("active");
-    });
-  }
-  if (btnCancelUpdateModal && updateModal) {
-    btnCancelUpdateModal.addEventListener("click", () => {
-      if (btnCancelUpdateModal.disabled) return;
-      updateModal.classList.remove("active");
-    });
-  }
-
-  if (btnReportIssue) {
-    btnReportIssue.addEventListener("click", () => {
-      openExternalUrl("https://github.com/Altairu/Altair_module_system_control/issues/new");
-    });
-  }
-
-  if (btnHelpInfo && helpAboutModal) {
-    btnHelpInfo.addEventListener("click", () => helpAboutModal.classList.add("active"));
-  }
-  if (btnCloseHelpModal && helpAboutModal) {
-    btnCloseHelpModal.addEventListener("click", () => helpAboutModal.classList.remove("active"));
-  }
-  if (btnOkHelpModal && helpAboutModal) {
-    btnOkHelpModal.addEventListener("click", () => helpAboutModal.classList.remove("active"));
-  }
-
-  // 上部メニューバー (ファイル / ヘルプ) ドロップダウン開閉とアクション
-  const menuDropdowns = document.querySelectorAll(".win-menu-dropdown");
-  menuDropdowns.forEach(dd => {
-    const trigger = dd.querySelector(".win-menu-trigger");
-    if (trigger) {
-      trigger.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const isOpen = dd.classList.contains("open");
-        menuDropdowns.forEach(d => d.classList.remove("open"));
-        if (!isOpen) dd.classList.add("open");
-      });
-    }
-  });
-  document.addEventListener("click", () => {
-    menuDropdowns.forEach(d => d.classList.remove("open"));
-  });
-
-  const menuImport = document.getElementById("menu-item-import-profile");
-  const menuExport = document.getElementById("menu-item-export-profile");
-  const menuReload = document.getElementById("menu-item-reload");
-  const menuCheckUpdate = document.getElementById("menu-item-check-update");
-  const menuReportIssue = document.getElementById("menu-item-report-issue");
-  const menuAbout = document.getElementById("menu-item-about");
-
-  if (menuImport && el.fileImportProfile) {
-    menuImport.addEventListener("click", () => el.fileImportProfile.click());
-  }
-  if (menuExport && el.btnExportProfile) {
-    menuExport.addEventListener("click", () => el.btnExportProfile.click());
-  }
-  if (menuReload) {
-    menuReload.addEventListener("click", () => window.location.reload());
-  }
-  if (menuCheckUpdate) {
-    menuCheckUpdate.addEventListener("click", () => checkAppUpdate(true));
-  }
-  if (menuReportIssue) {
-    menuReportIssue.addEventListener("click", () => {
-      openExternalUrl("https://github.com/Altairu/Altair_module_system_control/issues/new");
-    });
-  }
-  if (menuAbout && helpAboutModal) {
-    menuAbout.addEventListener("click", () => helpAboutModal.classList.add("active"));
-  }
-
-  // 起動時の自動更新確認は、画面描画と初期操作を一切妨げないよう2秒後にバックグラウンドで遅延実行
-  setTimeout(() => {
-    checkAppUpdate(false);
-  }, 2000);
+  loadConfigAndRender();
+  refreshPorts();
+  refreshProfiles();
+  refreshBehaviors();
 
   // 全画面表示の切り替え
   const btnFullscreen = document.getElementById("btn-fullscreen-toggle");
@@ -4298,6 +3429,62 @@ document.addEventListener("DOMContentLoaded", () => {
       this.setOutput(true, "Number");
       this.setColour(160);
       this.setTooltip("RoboMasterモーターのフィードバック値を取得します。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['robostride_move'] = {
+    init: function () {
+      this.appendValueInput("TARGET")
+        .setCheck("Number")
+        .appendField("RobStride:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('robostride')), "NAME")
+        .appendField("モード")
+        .appendField(new Blockly.FieldDropdown([
+          ["設定値に従う", "default"],
+          ["速度制御 (rpm)", "speed"],
+          ["位置制御 CSP (deg)", "position"],
+          ["電流制御 (A)", "current"],
+          ["MIT制御 (deg)", "mit"]
+        ]), "MODE")
+        .appendField("目標値");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(180);
+      this.setTooltip("RobStrideモーターに目標値(速度rpm/位置deg/電流A/MIT)を送信します。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['robostride_reset_zero'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("RobStride:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('robostride')), "NAME")
+        .appendField("の現在位置を0°(ゼロ点)に設定");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(180);
+      this.setTooltip("RobStrideモーターの現在位置をゼロ点に設定します。");
+      this.setHelpUrl("");
+    }
+  };
+
+  Blockly.Blocks['robostride_feedback_val'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("RobStride:")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('robostride')), "NAME")
+        .appendField("の")
+        .appendField(new Blockly.FieldDropdown([
+          ["角度 (deg)", "position_deg"],
+          ["速度 (rad/s)", "velocity_rad_s"],
+          ["トルク (Nm)", "torque_nm"],
+          ["温度 (℃)", "temperature"]
+        ]), "FIELD");
+      this.setOutput(true, "Number");
+      this.setColour(180);
+      this.setTooltip("RobStrideモーターのフィードバック値を取得します。");
       this.setHelpUrl("");
     }
   };
@@ -4516,46 +3703,32 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  const gamepadButtonOptions = () => [
-    ["Button A / ×", "0"],
-    ["Button B / ○", "1"],
-    ["Button X / □", "2"],
-    ["Button Y / △", "3"],
-    ["L1", "4"],
-    ["R1", "5"],
-    ["L2 (デジタル)", "6"],
-    ["R2 (デジタル)", "7"],
-    ["Share / Select", "8"],
-    ["Options / Start", "9"],
-    ["L-Stick クリック", "10"],
-    ["R-Stick クリック", "11"],
-    ["D-Pad Up", "12"],
-    ["D-Pad Down", "13"],
-    ["D-Pad Left", "14"],
-    ["D-Pad Right", "15"]
-  ];
-
   // コントローラー用カスタムブロック
   Blockly.Blocks['gamepad_button'] = {
     init: function () {
       this.appendDummyInput()
         .appendField("コントローラー ボタン")
-        .appendField(new Blockly.FieldDropdown(gamepadButtonOptions), "BUTTON");
+        .appendField(new Blockly.FieldDropdown([
+          ["Button A / ×", "0"],
+          ["Button B / ○", "1"],
+          ["Button X / □", "2"],
+          ["Button Y / △", "3"],
+          ["L1", "4"],
+          ["R1", "5"],
+          ["L2 (デジタル)", "6"],
+          ["R2 (デジタル)", "7"],
+          ["Share / Select", "8"],
+          ["Options / Start", "9"],
+          ["L-Stick クリック", "10"],
+          ["R-Stick クリック", "11"],
+          ["D-Pad Up", "12"],
+          ["D-Pad Down", "13"],
+          ["D-Pad Left", "14"],
+          ["D-Pad Right", "15"]
+        ]), "BUTTON");
       this.setOutput(true, "Boolean");
       this.setColour(290);
       this.setTooltip("ゲームコントローラーの特定のボタンが押されているか(True/False)を取得します。");
-      this.setHelpUrl("");
-    }
-  };
-
-  Blockly.Blocks['gamepad_button_pressed'] = {
-    init: function () {
-      this.appendDummyInput()
-        .appendField("コントローラー ボタン押下時")
-        .appendField(new Blockly.FieldDropdown(gamepadButtonOptions), "BUTTON");
-      this.setOutput(true, "Boolean");
-      this.setColour(290);
-      this.setTooltip("ボタンが離された状態から押された瞬間だけTrueになります。各ブロックが独立して押下を検出します。");
       this.setHelpUrl("");
     }
   };
@@ -4633,26 +3806,6 @@ document.addEventListener("DOMContentLoaded", () => {
         .appendField(new Blockly.FieldDropdown([["M1", "m1"], ["M2", "m2"], ["M3", "m3"], ["M4", "m4"], ["なし", "none"]]), "M_RR")
         .appendField(" 反転:")
         .appendField(new Blockly.FieldCheckbox("FALSE"), "INV_RR");
-      this.appendDummyInput()
-        .appendField("台形制御モード:")
-        .appendField(new Blockly.FieldDropdown([
-          ["無効 (即時追従)", "NONE"],
-          ["加減速両方", "BOTH"],
-          ["加速のみ (減速は即時)", "ACCEL_ONLY"],
-          ["減速のみ (加速は即時)", "DECEL_ONLY"]
-        ]), "RAMP_MODE");
-      this.appendDummyInput()
-        .appendField("  加速傾き (加速度): 並進:")
-        .appendField(new Blockly.FieldNumber(2000, 10, 100000, 100), "ACCEL_TRANS")
-        .appendField("mm/s²  旋回:")
-        .appendField(new Blockly.FieldNumber(5.0, 0.1, 100.0, 0.5), "ACCEL_ROT")
-        .appendField("rad/s²");
-      this.appendDummyInput()
-        .appendField("  減速傾き (減速度): 並進:")
-        .appendField(new Blockly.FieldNumber(2000, 10, 100000, 100), "DECEL_TRANS")
-        .appendField("mm/s²  旋回:")
-        .appendField(new Blockly.FieldNumber(5.0, 0.1, 100.0, 0.5), "DECEL_ROT")
-        .appendField("rad/s²");
       this.appendValueInput("VX")
         .setCheck("Number")
         .appendField("入力 Vx (左右速度 mm/s)");
@@ -4665,7 +3818,7 @@ document.addEventListener("DOMContentLoaded", () => {
       this.setPreviousStatement(true, null);
       this.setNextStatement(true, null);
       this.setColour(260);
-      this.setTooltip("Vx, Vy, ω から足回りの逆運動学を計算し、指定したMDDモータの目標値へ指示します。台形制御モードを有効にすることで、加減速時の滑らかな速度変化（スルーレート制限・台形の傾き）を設定できます。各タイヤ直径はパラメータ設定の値が自動使用されます。");
+      this.setTooltip("Vx, Vy, ω から足回りの逆運動学を計算し、指定したMDDモータの目標値へ指示します。各タイヤ直径はパラメータ設定の値が自動使用されます。");
       this.setHelpUrl("");
     }
   };
@@ -4690,22 +3843,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // ジェネレーター登録ヘルパー（最新・旧バージョン両対応）
   const registerGenerator = function (blockName, generatorFunc) {
-    if (typeof python !== 'undefined' && python.pythonGenerator) {
-      if (python.pythonGenerator.forBlock) {
-        python.pythonGenerator.forBlock[blockName] = generatorFunc;
-      }
-      python.pythonGenerator[blockName] = generatorFunc;
-    }
-    if (typeof Blockly !== 'undefined' && Blockly.Python) {
-      if (Blockly.Python.forBlock) {
-        Blockly.Python.forBlock[blockName] = generatorFunc;
-      }
-      Blockly.Python[blockName] = generatorFunc;
-    }
-    if (pyGen) {
-      if (pyGen.forBlock) {
-        pyGen.forBlock[blockName] = generatorFunc;
-      }
+    if (!pyGen) return;
+    if (pyGen.forBlock) {
+      pyGen.forBlock[blockName] = generatorFunc;
+    } else {
       pyGen[blockName] = generatorFunc;
     }
   };
@@ -4792,13 +3933,6 @@ document.addEventListener("DOMContentLoaded", () => {
     return [code, getAtomicOrder()];
   });
 
-  registerGenerator('gamepad_button_pressed', function (block, generator) {
-    const buttonIdx = block.getFieldValue('BUTTON');
-    const readerId = JSON.stringify(block.id);
-    const code = `self.gamepad.was_pressed(${buttonIdx}, ${readerId})`;
-    return [code, getAtomicOrder()];
-  });
-
   registerGenerator('gamepad_axis', function (block, generator) {
     const axisIdx = block.getFieldValue('AXIS');
     const code = `self.gamepad.get_axis(${axisIdx})`;
@@ -4855,6 +3989,35 @@ document.addEventListener("DOMContentLoaded", () => {
     const name = block.getFieldValue('NAME');
     if (name === 'none') return ['0.0', getAtomicOrder()];
     const field = block.getFieldValue('FIELD') || 'angle_deg';
+    return [`self.get_module("${name}").get_feedback().${field}`, getAtomicOrder()];
+  });
+
+  registerGenerator('robostride_move', function (block, generator) {
+    const root = block.getRootBlock();
+    if (!root || root.type !== 'event_macro') return '';
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return '';
+    const mode = block.getFieldValue('MODE');
+    const gen = generator || pyGen;
+    const target = gen.valueToCode(block, 'TARGET', getAtomicOrder()) || '0.0';
+    if (mode && mode !== 'default') {
+      return `self.get_module("${name}").set_target(${target}, mode="${mode}")\n`;
+    }
+    return `self.get_module("${name}").set_target(${target})\n`;
+  });
+
+  registerGenerator('robostride_reset_zero', function (block) {
+    const root = block.getRootBlock();
+    if (!root || root.type !== 'event_macro') return '';
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return '';
+    return `self.get_module("${name}").reset_zero()\n`;
+  });
+
+  registerGenerator('robostride_feedback_val', function (block) {
+    const name = block.getFieldValue('NAME');
+    if (name === 'none') return ['0.0', getAtomicOrder()];
+    const field = block.getFieldValue('FIELD') || 'position_deg';
     return [`self.get_module("${name}").get_feedback().${field}`, getAtomicOrder()];
   });
 
@@ -4936,36 +4099,6 @@ document.addEventListener("DOMContentLoaded", () => {
     return [code, getAtomicOrder()];
   });
 
-  registerGenerator('controls_whileUntil', function (block, generator) {
-    const gen = generator || pyGen || (typeof Blockly !== 'undefined' ? Blockly.Python : null);
-    const until = block.getFieldValue('MODE') === 'UNTIL';
-    let argument0 = (gen && gen.valueToCode) ? gen.valueToCode(block, 'BOOL', getAtomicOrder()) : '';
-    if (!argument0) argument0 = 'False';
-    let branch = (gen && gen.statementToCode) ? gen.statementToCode(block, 'DO') : '';
-    if (until) {
-      argument0 = 'not ' + argument0;
-    }
-    const indent = (gen && gen.INDENT) ? gen.INDENT : '    ';
-    let body = branch;
-    if (!body || body.trim() === '') {
-      body = `${indent}pass\n`;
-    }
-    // 200Hz (5ms) 周期でゲームパッド入力とモータ出力を追従させ、GILロックを防ぐスリープ
-    return `while ${argument0}:\n${body}${indent}time.sleep(0.005)\n`;
-  });
-
-  registerGenerator('controls_repeat_ext', function (block, generator) {
-    const gen = generator || pyGen || (typeof Blockly !== 'undefined' ? Blockly.Python : null);
-    const repeats = (gen && gen.valueToCode) ? gen.valueToCode(block, 'TIMES', getAtomicOrder()) : '0';
-    let branch = (gen && gen.statementToCode) ? gen.statementToCode(block, 'DO') : '';
-    const indent = (gen && gen.INDENT) ? gen.INDENT : '    ';
-    let body = branch;
-    if (!body || body.trim() === '') {
-      body = `${indent}pass\n`;
-    }
-    return `for _count in range(int(${repeats || '0'})):\n${body}${indent}time.sleep(0.005)\n`;
-  });
-
   registerGenerator('robot_kinematics', function (block, generator) {
     const root = block.getRootBlock();
     if (!root || root.type !== 'event_macro') return '';
@@ -4990,172 +4123,83 @@ document.addEventListener("DOMContentLoaded", () => {
     const vy = gen.valueToCode(block, 'VY', order) || '0.0';
     const omega = gen.valueToCode(block, 'OMEGA', order) || '0.0';
 
-    const rampMode = block.getFieldValue('RAMP_MODE') || 'NONE';
-    const accelTrans = block.getFieldValue('ACCEL_TRANS') || '2000';
-    const accelRot = block.getFieldValue('ACCEL_ROT') || '5.0';
-    const decelTrans = block.getFieldValue('DECEL_TRANS') || '2000';
-    const decelRot = block.getFieldValue('DECEL_ROT') || '5.0';
-
-    let rampCode = '';
-    if (rampMode === 'NONE') {
-      rampCode = `_vx_val = float(${vx}) / 1000.0
-_vy_val = float(${vy}) / 1000.0
-_omega_val = float(${omega})
-_r_t = ${tread} / 2000.0`;
-    } else {
-      rampCode = `_raw_vx = float(${vx}) / 1000.0
-_raw_vy = float(${vy}) / 1000.0
-_raw_omega = float(${omega})
-_r_t = ${tread} / 2000.0
-
-_now_t = time.monotonic()
-if not hasattr(self, '_kinematics_ramp_${mddName}'):
-    self._kinematics_ramp_${mddName} = {
-        'vx': 0.0,
-        'vy': 0.0,
-        'omega': 0.0,
-        't': _now_t
-    }
-_ramp_state = self._kinematics_ramp_${mddName}
-_dt = _now_t - _ramp_state['t']
-_ramp_state['t'] = _now_t
-if _dt <= 0.0:
-    _dt = 0.005
-elif _dt > 0.2:
-    _dt = 0.05
-
-_c_vx, _c_vy = _ramp_state['vx'], _ramp_state['vy']
-_c_omega = _ramp_state['omega']
-
-# 並進の台形加減速計算 (m/s)
-_a_tr = ${accelTrans} / 1000.0
-_d_tr = ${decelTrans} / 1000.0
-_c_speed = math.hypot(_c_vx, _c_vy)
-_t_speed = math.hypot(_raw_vx, _raw_vy)
-_dot = _c_vx * _raw_vx + _c_vy * _raw_vy
-
-if _c_speed > 1e-4 and _dot < 0:
-    _step = _d_tr * _dt if "${rampMode}" in ("BOTH", "DECEL_ONLY") else float('inf')
-    if _c_speed <= _step:
-        _c_vx, _c_vy = 0.0, 0.0
-        _c_speed = 0.0
-    else:
-        _ratio = (_c_speed - _step) / _c_speed
-        _c_vx *= _ratio
-        _c_vy *= _ratio
-        _c_speed -= _step
-
-if _c_speed > 1e-4 and _dot < 0:
-    _vx_val, _vy_val = _c_vx, _c_vy
-else:
-    _d_vx = _raw_vx - _c_vx
-    _d_vy = _raw_vy - _c_vy
-    _d_dist = math.hypot(_d_vx, _d_vy)
-    if _d_dist < 1e-6:
-        _vx_val, _vy_val = _raw_vx, _raw_vy
-    else:
-        _is_accel = (_t_speed >= _c_speed)
-        if _is_accel:
-            _max_s = _a_tr * _dt if "${rampMode}" in ("BOTH", "ACCEL_ONLY") else float('inf')
-        else:
-            _max_s = _d_tr * _dt if "${rampMode}" in ("BOTH", "DECEL_ONLY") else float('inf')
-        if _d_dist <= _max_s:
-            _vx_val, _vy_val = _raw_vx, _raw_vy
-        else:
-            _vx_val = _c_vx + _d_vx * (_max_s / _d_dist)
-            _vy_val = _c_vy + _d_vy * (_max_s / _d_dist)
-
-# 旋回の台形加減速計算 (rad/s)
-_a_rt = ${accelRot}
-_d_rt = ${decelRot}
-_rot_rev = False
-if _c_omega != 0.0 and (_c_omega * _raw_omega < 0):
-    _step_w = _d_rt * _dt if "${rampMode}" in ("BOTH", "DECEL_ONLY") else float('inf')
-    if abs(_c_omega) <= _step_w:
-        _c_omega = 0.0
-    else:
-        _c_omega -= math.copysign(_step_w, _c_omega)
-        _rot_rev = True
-
-if _rot_rev:
-    _omega_val = _c_omega
-else:
-    _d_w = _raw_omega - _c_omega
-    if abs(_d_w) < 1e-6:
-        _omega_val = _raw_omega
-    else:
-        _is_accel_w = (abs(_raw_omega) >= abs(_c_omega))
-        if _is_accel_w:
-            _max_sw = _a_rt * _dt if "${rampMode}" in ("BOTH", "ACCEL_ONLY") else float('inf')
-        else:
-            _max_sw = _d_rt * _dt if "${rampMode}" in ("BOTH", "DECEL_ONLY") else float('inf')
-        if abs(_d_w) <= _max_sw:
-            _omega_val = _raw_omega
-        else:
-            _omega_val = _c_omega + math.copysign(_max_sw, _d_w)
-
-_ramp_state['vx'] = _vx_val
-_ramp_state['vy'] = _vy_val
-_ramp_state['omega'] = _omega_val`;
-    }
-
     return `
-# ロボット運動学計算と目標速度送信 (キャッシュにより超低遅延で実行)
-if not hasattr(self, '_kinematics_cache_${mddName}'):
-    def _calc_k(slot):
-        if slot == 'none': return 1000.0 / (3.141592653589793 * 100.0)
-        dia = 100.0
-        for _m in self.config.get('modules', []):
-            if _m.get('name') == "${mddName}":
-                dia = _m.get('parameters', {}).get(slot, {}).get('diameter', 100.0)
-                break
-        return 1000.0 / (3.141592653589793 * dia)
-    self._kinematics_cache_${mddName} = (
-        _calc_k("${mLf}"),
-        _calc_k("${mRf}"),
-        _calc_k("${mLr}"),
-        _calc_k("${mRr}"),
-        self.get_module("${mddName}")
-    )
-_k_lf, _k_rf, _k_lr, _k_rr, _mdd_mod = self._kinematics_cache_${mddName}
+# 運動学計算実行
+def _calc_kinematics():
+    import math
+    vx_val = float(${vx}) / 1000.0
+    vy_val = float(${vy}) / 1000.0
+    omega_val = float(${omega})
+    
+    r_t = ${tread} / 2000.0
+    
+    def get_dia(m_name):
+        if m_name == 'none': return 100.0
+        for m in self.config.get('modules', []):
+            if m.get('name') == "${mddName}":
+                return m.get('parameters', {}).get(m_name, {}).get('diameter', 100.0)
+        return 100.0
+        
+    dia_lf = get_dia("${mLf}")
+    dia_rf = get_dia("${mRf}")
+    dia_lr = get_dia("${mLr}")
+    dia_rr = get_dia("${mRr}")
+    
+    k_lf = 1000.0 / (math.pi * dia_lf) if dia_lf > 0 else 1.0
+    k_rf = 1000.0 / (math.pi * dia_rf) if dia_rf > 0 else 1.0
+    k_lr = 1000.0 / (math.pi * dia_lr) if dia_lr > 0 else 1.0
+    k_rr = 1000.0 / (math.pi * dia_rr) if dia_rr > 0 else 1.0
+    
+    target_speeds = [0.0, 0.0, 0.0, 0.0]
+    
+    if "${type}" == "3_OMNI":
+        v1 = (vy_val + r_t * omega_val) * ${invLf}
+        v2 = (-0.866025 * vx_val - 0.5 * vy_val + r_t * omega_val) * ${invRf}
+        v3 = (0.866025 * vx_val - 0.5 * vy_val + r_t * omega_val) * ${invLr}
+        
+        for slot, val in [("${mLf}", v1 * k_lf), ("${mRf}", v2 * k_rf), ("${mLr}", v3 * k_lr)]:
+            if slot != 'none':
+                idx = int(slot[1]) - 1
+                target_speeds[idx] = val
+                
+    elif "${type}" == "4_OMNI":
+        v_lf = (-0.707107 * vx_val + 0.707107 * vy_val - r_t * omega_val) * ${invLf}
+        v_rf = (0.707107 * vx_val + 0.707107 * vy_val + r_t * omega_val) * ${invRf}
+        v_lr = (-0.707107 * vx_val - 0.707107 * vy_val + r_t * omega_val) * ${invLr}
+        v_rr = (0.707107 * vx_val - 0.707107 * vy_val - r_t * omega_val) * ${invRr}
+        
+        for slot, val in [("${mLf}", v_lf * k_lf), ("${mRf}", v_rf * k_rf), ("${mLr}", v_lr * k_lr), ("${mRr}", v_rr * k_rr)]:
+            if slot != 'none':
+                idx = int(slot[1]) - 1
+                target_speeds[idx] = val
+                
+    elif "${type}" == "4_MECANUM":
+        v_lf = (vy_val - vx_val - r_t * omega_val) * ${invLf}
+        v_rf = (vy_val + vx_val + r_t * omega_val) * ${invRf}
+        v_lr = (vy_val + vx_val - r_t * omega_val) * ${invLr}
+        v_rr = (vy_val - vx_val + r_t * omega_val) * ${invRr}
+        
+        for slot, val in [("${mLf}", v_lf * k_lf), ("${mRf}", v_rf * k_rf), ("${mLr}", v_lr * k_lr), ("${mRr}", v_rr * k_rr)]:
+            if slot != 'none':
+                idx = int(slot[1]) - 1
+                target_speeds[idx] = val
+                
+    elif "${type}" == "2_DIFF":
+        v_l = vy_val - r_t * omega_val
+        v_r = vy_val + r_t * omega_val
+        
+        for slot, val in [("${mLf}", v_l * k_lf * ${invLf}), ("${mLr}", v_l * k_lr * ${invLr})]:
+            if slot != 'none':
+                idx = int(slot[1]) - 1
+                target_speeds[idx] = val
+        for slot, val in [("${mRf}", v_r * k_rf * ${invRf}), ("${mRr}", v_r * k_rr * ${invRr})]:
+            if slot != 'none':
+                idx = int(slot[1]) - 1
+                target_speeds[idx] = val
+                
+    self.get_module("${mddName}").set_targets(target_speeds)
 
-${rampCode}
-
-_target_speeds = [0.0, 0.0, 0.0, 0.0]
-if "${type}" == "3_OMNI":
-    _v1 = (_vy_val + _r_t * _omega_val) * ${invLf}
-    _v2 = (-0.866025 * _vx_val - 0.5 * _vy_val + _r_t * _omega_val) * ${invRf}
-    _v3 = (0.866025 * _vx_val - 0.5 * _vy_val + _r_t * _omega_val) * ${invLr}
-    for _slot, _val in [("${mLf}", _v1 * _k_lf), ("${mRf}", _v2 * _k_rf), ("${mLr}", _v3 * _k_lr)]:
-        if _slot != 'none':
-            _target_speeds[int(_slot[1]) - 1] = _val
-elif "${type}" == "4_OMNI":
-    _v_lf = (-0.707107 * _vx_val + 0.707107 * _vy_val - _r_t * _omega_val) * ${invLf}
-    _v_rf = (0.707107 * _vx_val + 0.707107 * _vy_val + _r_t * _omega_val) * ${invRf}
-    _v_lr = (-0.707107 * _vx_val - 0.707107 * _vy_val + _r_t * _omega_val) * ${invLr}
-    _v_rr = (0.707107 * _vx_val - 0.707107 * _vy_val - _r_t * _omega_val) * ${invRr}
-    for _slot, _val in [("${mLf}", _v_lf * _k_lf), ("${mRf}", _v_rf * _k_rf), ("${mLr}", _v_lr * _k_lr), ("${mRr}", _v_rr * _k_rr)]:
-        if _slot != 'none':
-            _target_speeds[int(_slot[1]) - 1] = _val
-elif "${type}" == "4_MECANUM":
-    _v_lf = (_vy_val - _vx_val - _r_t * _omega_val) * ${invLf}
-    _v_rf = (_vy_val + _vx_val + _r_t * _omega_val) * ${invRf}
-    _v_lr = (_vy_val + _vx_val - _r_t * _omega_val) * ${invLr}
-    _v_rr = (_vy_val - _vx_val + _r_t * _omega_val) * ${invRr}
-    for _slot, _val in [("${mLf}", _v_lf * _k_lf), ("${mRf}", _v_rf * _k_rf), ("${mLr}", _v_lr * _k_lr), ("${mRr}", _v_rr * _k_rr)]:
-        if _slot != 'none':
-            _target_speeds[int(_slot[1]) - 1] = _val
-elif "${type}" == "2_DIFF":
-    _v_l = _vy_val - _r_t * _omega_val
-    _v_r = _vy_val + _r_t * _omega_val
-    for _slot, _val in [("${mLf}", _v_l * _k_lf * ${invLf}), ("${mLr}", _v_l * _k_lr * ${invLr})]:
-        if _slot != 'none':
-            _target_speeds[int(_slot[1]) - 1] = _val
-    for _slot, _val in [("${mRf}", _v_r * _k_rf * ${invRf}), ("${mRr}", _v_r * _k_rr * ${invRr})]:
-        if _slot != 'none':
-            _target_speeds[int(_slot[1]) - 1] = _val
-
-_mdd_mod.set_targets(_target_speeds)
+_calc_kinematics()
 `;
   });
 
@@ -5181,9 +4225,9 @@ import sys
 import rclpy
 import os
 import time
-import math
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.extend([_root, os.path.join(_root, "altair_core")])
 from altair_core.base_behavior import AltairBehavior
 
 class BlocklyBehavior(AltairBehavior):
@@ -5215,7 +4259,7 @@ if __name__ == '__main__':
 `;
   }
 
-  // ツールボックスの定義 XML (Logic, Math, Loops, Gamepad, 変数, テキスト, アクチュエータ, センサーの統合)
+  // ツールボックスの定義 XML
   const toolboxXml = `
     <xml id="toolbox" style="display: none">
       <category name="イベント" colour="#f59e0b">
@@ -5256,7 +4300,6 @@ if __name__ == '__main__':
       <category name="変数" custom="VARIABLE" colour="330"></category>
       <category name="コントローラー" colour="290">
         <block type="gamepad_button"></block>
-        <block type="gamepad_button_pressed"></block>
         <block type="gamepad_axis"></block>
         <block type="gamepad_axis_scaled">
           <field name="SCALE">1000</field>
@@ -5276,11 +4319,6 @@ if __name__ == '__main__':
           <field name="M_RF">m2</field>
           <field name="M_LR">m3</field>
           <field name="M_RR">m4</field>
-          <field name="RAMP_MODE">NONE</field>
-          <field name="ACCEL_TRANS">2000</field>
-          <field name="ACCEL_ROT">5.0</field>
-          <field name="DECEL_TRANS">2000</field>
-          <field name="DECEL_ROT">5.0</field>
           <value name="VX">
             <block type="gamepad_axis_scaled">
               <field name="AXIS">0</field>
@@ -5326,6 +4364,13 @@ if __name__ == '__main__':
         <block type="robomas_reset_zero"></block>
         <block type="robomas_feedback_val"></block>
       </category>
+      <category name="RobStride" colour="180">
+        <block type="robostride_move">
+          <value name="TARGET"><block type="math_number"><field name="NUM">0</field></block></value>
+        </block>
+        <block type="robostride_reset_zero"></block>
+        <block type="robostride_feedback_val"></block>
+      </category>
       <category name="VESC" colour="200">
         <block type="vesc_move">
           <value name="TARGET"><block type="math_number"><field name="NUM">0</field></block></value>
@@ -5353,19 +4398,46 @@ if __name__ == '__main__':
     </xml>
   `;
 
-  let blocklyInitialized = false;
+  const blocklyDiv = document.getElementById('blocklyDiv');
+  if (blocklyDiv && typeof Blockly !== 'undefined') {
+    const toolboxDom = Blockly.utils.xml.textToDom(toolboxXml);
+    blocklyWorkspace = Blockly.inject('blocklyDiv', {
+      toolbox: toolboxDom,
+      media: '/js/vendor/media/',
+      sounds: false,
+      scrollbars: true,
+      trashcan: true,
+      grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
+      zoom: { controls: true, wheel: true }
+    });
+  }
 
-  function renderBlocklyCodePreview(code) {
-    const codeTerminal = document.getElementById("blockly-code-terminal");
-    const codeArea = document.getElementById("blockly-code-area");
-    if (!codeArea) return;
+  // 既存コード互換のため参照名を維持
+  const workspace = blocklyWorkspace;
 
-    codeArea.textContent = code;
-    if (codeTerminal) {
-      requestAnimationFrame(() => {
-        codeTerminal.scrollTop = codeTerminal.scrollHeight;
+  // サーバーから保存済みBlocklyワークスペースをロードして復元
+  if (workspace && typeof Blockly !== 'undefined') {
+    fetch("/api/behavior/get_blockly_workspace")
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.xml) {
+          try {
+            workspace.clear();
+            const dom = Blockly.utils.xml.textToDom(data.xml);
+            Blockly.Xml.domToWorkspace(dom, workspace);
+            console.log("Blocklyワークスペースを正常に復元しました。");
+          } catch (restoreErr) {
+            console.error("Blocklyワークスペースの復元に失敗しました。デフォルトをロードします:", restoreErr);
+            loadDefaultEntryBlock(workspace);
+          }
+        } else {
+          loadDefaultEntryBlock(workspace);
+        }
+      })
+      .catch(err => {
+        console.error("Blocklyワークスペースのロードエラー:", err);
+        loadDefaultEntryBlock(workspace);
       });
-    }
   }
 
   function loadDefaultEntryBlock(ws) {
@@ -5379,70 +4451,29 @@ if __name__ == '__main__':
     }
   }
 
-  // Automationタブが選択された時に初めてBlocklyを初期化する (起動速度を最大化)
-  function initBlocklyIfNeeded() {
-    if (blocklyInitialized) return blocklyWorkspace;
-    const blocklyDiv = document.getElementById('blocklyDiv');
-    if (!blocklyDiv || typeof Blockly === 'undefined') return null;
-
-    blocklyInitialized = true;
-    try {
-      const toolboxDom = Blockly.utils.xml.textToDom(toolboxXml);
-      blocklyWorkspace = Blockly.inject('blocklyDiv', {
-        toolbox: toolboxDom,
-        media: '/js/vendor/media/',
-        sounds: false,
-        scrollbars: true,
-        trashcan: true,
-        grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
-        zoom: { controls: true, wheel: true }
-      });
-
-      // サーバーから保存済みBlocklyワークスペースをロードして復元
-      fetch("/api/behavior/get_blockly_workspace")
-        .then(res => res.json())
-        .then(data => {
-          if (data.success && data.xml) {
-            try {
-              blocklyWorkspace.clear();
-              const dom = Blockly.utils.xml.textToDom(data.xml);
-              Blockly.Xml.domToWorkspace(dom, blocklyWorkspace);
-              console.log("Blocklyワークスペースを正常に復元しました。");
-            } catch (restoreErr) {
-              console.error("Blocklyワークスペースの復元に失敗しました。デフォルトをロードします:", restoreErr);
-              loadDefaultEntryBlock(blocklyWorkspace);
-            }
-          } else {
-            loadDefaultEntryBlock(blocklyWorkspace);
-          }
-        })
-        .catch(err => {
-          console.error("Blocklyワークスペースのロードエラー:", err);
-          loadDefaultEntryBlock(blocklyWorkspace);
-        });
-
-      // リアルタイムにコードを生成＆プレビュー
-      blocklyWorkspace.addChangeListener(() => {
-        try {
-          const rawCode = Blockly.Python.workspaceToCode(blocklyWorkspace);
-          const fullPython = generatePythonCode(rawCode);
-          renderBlocklyCodePreview(fullPython);
-        } catch (err) {
-          renderBlocklyCodePreview("# コード自動生成エラー: " + err.message);
+  // リアルタイムにコードを生成＆プレビュー
+  if (workspace) {
+    workspace.addChangeListener(() => {
+      try {
+        const rawCode = Blockly.Python.workspaceToCode(workspace);
+        const fullPython = generatePythonCode(rawCode);
+        const codeArea = document.getElementById("blockly-code-area");
+        if (codeArea) {
+          codeArea.textContent = fullPython;
         }
-      });
-    } catch (e) {
-      console.error("Blockly初期化失敗:", e);
-    }
-
-    return blocklyWorkspace;
+      } catch (err) {
+        const codeArea = document.getElementById("blockly-code-area");
+        if (codeArea) {
+          codeArea.textContent = "# コード自動生成エラー: " + err.message;
+        }
+      }
+    });
   }
 
   // 単体「ブロックを保存」ボタンのイベント
   const btnSaveBlocklyXml = document.getElementById("btn-save-blockly-xml");
   if (btnSaveBlocklyXml) {
     btnSaveBlocklyXml.addEventListener("click", async () => {
-      const workspace = blocklyWorkspace || initBlocklyIfNeeded();
       if (!workspace) {
         appendTerminalLog(el.behaviorTerminal, "[ERROR] Blocklyワークスペースが初期化されていません。", "error-msg");
         return;
@@ -5473,7 +4504,6 @@ if __name__ == '__main__':
 
         if (saveData.success) {
           appendTerminalLog(el.behaviorTerminal, "[SUCCESS] ブロックの配置状態と自動生成コードを保存しました！", "system-msg");
-          refreshBehaviors();
         } else {
           appendTerminalLog(el.behaviorTerminal, `[ERROR] 保存失敗: ${saveData.message}`, "error-msg");
         }
@@ -5487,7 +4517,6 @@ if __name__ == '__main__':
   const btnRunBlockly = document.getElementById("btn-run-blockly");
   if (btnRunBlockly) {
     btnRunBlockly.addEventListener("click", async () => {
-      const workspace = blocklyWorkspace || initBlocklyIfNeeded();
       if (!workspace) {
         appendTerminalLog(el.behaviorTerminal, "[ERROR] Blocklyワークスペースの初期化に失敗しています。ページを再読み込みしてください。", "error-msg");
         return;
@@ -5564,7 +4593,6 @@ if __name__ == '__main__':
   const btnExportBlocklyCode = document.getElementById("btn-export-blockly-code");
   if (btnExportBlocklyCode) {
     btnExportBlocklyCode.addEventListener("click", () => {
-      const workspace = blocklyWorkspace || initBlocklyIfNeeded();
       if (!workspace) {
         appendTerminalLog(el.behaviorTerminal, "[ERROR] Blocklyワークスペースが未初期化のため保存できません。", "error-msg");
         return;
@@ -5601,834 +4629,296 @@ if __name__ == '__main__':
   }
 
   // =========================================================================
-  // --- 16. テレメトリ・オシロスコープ (Telemetry Scope) ---
+  // 20. シミュレータ (Simulator) 制御 ＆ 2Dミニマップ描画
   // =========================================================================
-  const scopeState = {
-    buffers: new Map(), // key: `${modName}_${motorIdx}`, value: Array of samples
-    isPaused: false,
-    selectedModule: "",
-    selectedMotor: "0", // "0", "1", "2", "3", or "all"
-    selectedMetric: "angle", // "angle" or "speed"
-    chartType: "line", // "line" or "bar"
-    rangeSeconds: 5,
-    showTarget: true,
-    showActual: true,
-    showError: true,
-    showSw: true,
-    prevSwStates: new Map(), // key: modName, value: [false, false, false, false]
-    knownModules: new Set(),
-  };
+  const simTrail = [];
+  const MAX_TRAIL_POINTS = 500;
+  let lastSimPose = { x: 0, y: 0, theta_deg: 0, vx: 0, vy: 0, omega_deg: 0 };
+  let activeLimitSwitches = {};
 
-  const selScopeModule = document.getElementById("scope-module-select");
-  const selScopeMotor = document.getElementById("scope-motor-select");
-  const selScopeChartType = document.getElementById("scope-chart-type-select");
-  const selScopeMetric = document.getElementById("scope-metric-select");
-  const selScopeRange = document.getElementById("scope-range-select");
-  const groupScopeRange = document.getElementById("group-scope-range");
-  const btnScopePause = document.getElementById("btn-scope-pause");
-  const btnScopeExportCsv = document.getElementById("btn-scope-export-csv");
-  const chkScopeShowTarget = document.getElementById("chk-scope-show-target");
-  const chkScopeShowActual = document.getElementById("chk-scope-show-actual");
-  const chkScopeShowError = document.getElementById("chk-scope-show-error");
-  const chkScopeShowSw = document.getElementById("chk-scope-show-sw");
-  const scopeLegendBox = document.getElementById("scope-legend-box");
+  function handleSimStateUpdate(data) {
+    if (!data || !data.pose) return;
 
-  function updateScopeModuleSelect() {
-    if (!selScopeModule) return;
-    const currentVal = selScopeModule.value;
+    lastSimPose = data.pose;
 
-    // 設定ファイルに登録済みの MDD モジュールを取り込む
-    if (state.config && state.config.modules) {
-      state.config.modules
-        .filter(m => m.type === "mdd")
-        .forEach(m => scopeState.knownModules.add(m.name));
+    // 数値バッジの更新
+    const dispX = document.getElementById("sim-disp-x");
+    const dispY = document.getElementById("sim-disp-y");
+    const dispTheta = document.getElementById("sim-disp-theta");
+    const dispV = document.getElementById("sim-disp-v");
+
+    if (dispX) dispX.textContent = data.pose.x.toFixed(2);
+    if (dispY) dispY.textContent = data.pose.y.toFixed(2);
+    if (dispTheta) dispTheta.textContent = data.pose.theta_deg.toFixed(1);
+    if (dispV) {
+      const speed = Math.hypot(data.pose.vx, data.pose.vy);
+      dispV.textContent = speed.toFixed(2);
     }
 
-    const mods = Array.from(scopeState.knownModules);
-    if (mods.length === 0) {
-      selScopeModule.innerHTML = '<option value="">MDD未設定</option>';
-      return;
-    }
-
-    selScopeModule.innerHTML = "";
-    mods.forEach(name => {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      if (name === scopeState.selectedModule || (!scopeState.selectedModule && name === currentVal)) {
-        opt.selected = true;
-      }
-      selScopeModule.appendChild(opt);
-    });
-
-    if (!scopeState.selectedModule && mods.length > 0) {
-      scopeState.selectedModule = currentVal && mods.includes(currentVal) ? currentVal : mods[0];
-      selScopeModule.value = scopeState.selectedModule;
-    }
-  }
-
-  function updateScopeData(name, data) {
-    if (!name || !data) return;
-
-    if (!scopeState.knownModules.has(name)) {
-      scopeState.knownModules.add(name);
-      updateScopeModuleSelect();
-    }
-    if (!scopeState.selectedModule) {
-      scopeState.selectedModule = name;
-      updateScopeModuleSelect();
-    }
-
-    const now = performance.now() / 1000.0;
-    const angles = data.angles || [0, 0, 0, 0];
-    const speeds = data.speeds || [0, 0, 0, 0];
-    const targets = data.targets || [0, 0, 0, 0];
-    const limitSw = data.limit_switches || [false, false, false, false];
-
-    // エッジ検出（OFF ➔ ON への立ち上がり変化）
-    const prevSw = scopeState.prevSwStates.get(name) || [false, false, false, false];
-    const swTriggers = [false, false, false, false];
-    for (let i = 0; i < 4; i++) {
-      if (limitSw[i] && !prevSw[i]) {
-        swTriggers[i] = true;
-      }
-    }
-    scopeState.prevSwStates.set(name, [...limitSw]);
-
-    for (let m = 0; m < 4; m++) {
-      const key = `${name}_${m}`;
-      let buf = scopeState.buffers.get(key);
-      if (!buf) {
-        buf = [];
-        scopeState.buffers.set(key, buf);
-      }
-
-      const targetVal = targets[m] || 0.0;
-      const angleVal = angles[m] || 0.0;
-      const speedVal = speeds[m] || 0.0;
-
-      if (!scopeState.isPaused) {
-        buf.push({
-          time: now,
-          targetAngle: targetVal,
-          targetSpeed: targetVal,
-          angle: angleVal,
-          speed: speedVal,
-          errorAngle: targetVal - angleVal,
-          errorSpeed: targetVal - speedVal,
-          limitSw: [...limitSw],
-          swTriggers: [...swTriggers],
-        });
-
-        // 100Hz で保持する最大サンプル数
-        const limitCount = Math.max(150, scopeState.rangeSeconds * 120);
-        while (buf.length > limitCount) {
-          buf.shift();
-        }
-      }
-    }
-
-    if (name === scopeState.selectedModule) {
-      updateScopeIndicators(data);
-    }
-  }
-
-  function updateScopeStatCardsVisibility() {
-    const cardTarget = document.querySelector(".scope-stat-card.stat-target");
-    const cardActual = document.querySelector(".scope-stat-card.stat-actual");
-    const cardError = document.querySelector(".scope-stat-card.stat-error");
-    const cardSw = document.querySelector(".scope-stat-card.stat-sw");
-    if (cardTarget) cardTarget.style.display = scopeState.showTarget ? "flex" : "none";
-    if (cardActual) cardActual.style.display = scopeState.showActual ? "flex" : "none";
-    if (cardError) cardError.style.display = scopeState.showError ? "flex" : "none";
-    if (cardSw) cardSw.style.display = scopeState.showSw ? "flex" : "none";
-  }
-
-  function updateScopeLegend() {
-    if (!scopeLegendBox) return;
-    const isAll = scopeState.selectedMotor === "all";
-    const isLine = scopeState.chartType === "line";
-
-    if (isAll && isLine) {
-      scopeLegendBox.innerHTML = `
-        <span style="color: #4dc9f6; display: flex; align-items: center; gap: 4px;">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #4dc9f6;"></span> M1 (実線:実測 / 点線:目標)
-        </span>
-        <span style="color: #fdd663; display: flex; align-items: center; gap: 4px;">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #fdd663;"></span> M2
-        </span>
-        <span style="color: #81c995; display: flex; align-items: center; gap: 4px;">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #81c995;"></span> M3
-        </span>
-        <span style="color: #c58af9; display: flex; align-items: center; gap: 4px;">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #c58af9;"></span> M4
-        </span>
-      `;
+    // 軌跡ポイント追加 (0.02m以上変化があった場合)
+    if (simTrail.length === 0) {
+      simTrail.push({ x: data.pose.x, y: data.pose.y });
     } else {
-      let html = "";
-      if (scopeState.showTarget) {
-        html += `<span style="color: #4dc9f6; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-target">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #4dc9f6;"></span> 目標値 (Target)
-        </span>`;
+      const last = simTrail[simTrail.length - 1];
+      if (Math.hypot(data.pose.x - last.x, data.pose.y - last.y) > 0.02) {
+        simTrail.push({ x: data.pose.x, y: data.pose.y });
+        if (simTrail.length > MAX_TRAIL_POINTS) simTrail.shift();
       }
-      if (scopeState.showActual) {
-        html += `<span style="color: #fdd663; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-actual">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #fdd663;"></span> 実測値 (Actual)
-        </span>`;
-      }
-      if (scopeState.showError) {
-        html += `<span style="color: #81c995; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-error">
-          <span style="display: inline-block; width: 14px; height: 3px; background: #81c995;"></span> 偏差 (Error)
-        </span>`;
-      }
-      if (scopeState.showSw && isLine) {
-        html += `<span style="color: #f28b82; display: flex; align-items: center; gap: 4px; cursor: pointer;" id="legend-item-sw">
-          <span style="display: inline-block; width: 12px; height: 1px; border-top: 2px dashed #f28b82;"></span> リミットSW ON
-        </span>`;
-      }
-      scopeLegendBox.innerHTML = html;
+    }
+
+    // 2D Canvas 描画
+    drawSimCanvas(data.pose);
+
+    // リミットスイッチUI更新
+    if (data.mdds) {
+      updateSimLimitsUI(data.mdds);
+    }
+
+    // 電磁弁UI更新
+    if (data.solenoids) {
+      updateSimSolenoidsUI(data.solenoids);
+    }
+
+    // サーボUI更新
+    if (data.servos) {
+      updateSimServosUI(data.servos);
     }
   }
 
-  function updateScopeIndicators(data) {
-    const isAngle = scopeState.selectedMetric === "angle";
-    const unit = isAngle ? "°" : " rps";
-
-    const lblTarget = document.getElementById("lbl-scope-target");
-    const lblActual = document.getElementById("lbl-scope-actual");
-    const lblError = document.getElementById("lbl-scope-error");
-
-    if (scopeState.selectedMotor === "all") {
-      const tArr = data.targets || [0, 0, 0, 0];
-      const aArr = isAngle ? (data.angles || [0, 0, 0, 0]) : (data.speeds || [0, 0, 0, 0]);
-      if (lblTarget) lblTarget.textContent = tArr.map((v, i) => `M${i + 1}:${v.toFixed(1)}`).join(" ");
-      if (lblActual) lblActual.textContent = aArr.map((v, i) => `M${i + 1}:${v.toFixed(1)}`).join(" ");
-      if (lblError) {
-        lblError.textContent = tArr.map((v, i) => {
-          const e = v - aArr[i];
-          return `M${i + 1}:${e >= 0 ? "+" : ""}${e.toFixed(1)}`;
-        }).join(" ");
-      }
-    } else {
-      const m = parseInt(scopeState.selectedMotor, 10) || 0;
-      const target = data.targets ? data.targets[m] : 0.0;
-      const actual = isAngle ? (data.angles ? data.angles[m] : 0.0) : (data.speeds ? data.speeds[m] : 0.0);
-      const err = target - actual;
-
-      if (lblTarget) lblTarget.textContent = `${target.toFixed(1)}${unit}`;
-      if (lblActual) lblActual.textContent = `${actual.toFixed(1)}${unit}`;
-      if (lblError) lblError.textContent = `${(err > 0 ? "+" : "")}${err.toFixed(1)}${unit}`;
-    }
-
-    if (data.limit_switches) {
-      for (let i = 0; i < 4; i++) {
-        const badge = document.getElementById(`badge-scope-sw-${i}`);
-        if (badge) {
-          if (data.limit_switches[i]) {
-            badge.className = "badge badge-danger";
-            badge.style.boxShadow = "0 0 8px rgba(229, 20, 0, 0.6)";
-          } else {
-            badge.className = "badge badge-secondary";
-            badge.style.boxShadow = "none";
-          }
-        }
-      }
-    }
-  }
-
-  // モータ別カラーパレット (全モータ表示用)
-  const MOTOR_COLORS = ["#4dc9f6", "#fdd663", "#81c995", "#c58af9"];
-
-  // --- Canvas オシロスコープ描画ループ ---
-  function renderScopeCanvas() {
-    const canvas = document.getElementById("scope-canvas");
-    if (!canvas) {
-      requestAnimationFrame(renderScopeCanvas);
-      return;
-    }
-
-    const view = document.getElementById("view-telemetry");
-    if (!view || !view.classList.contains("active")) {
-      requestAnimationFrame(renderScopeCanvas);
-      return;
-    }
-
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = rect.width;
-    const height = rect.height;
-
-    if (width === 0 || height === 0) {
-      requestAnimationFrame(renderScopeCanvas);
-      return;
-    }
-
-    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-    }
-
+  function drawSimCanvas(pose) {
+    const canvas = document.getElementById("sim-canvas");
+    if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    ctx.save();
-    ctx.scale(dpr, dpr);
+    const w = canvas.width;
+    const h = canvas.height;
 
-    // 背景の塗りつぶし
-    ctx.fillStyle = "#121316";
-    ctx.fillRect(0, 0, width, height);
+    ctx.clearRect(0, 0, w, h);
 
-    const isAngle = scopeState.selectedMetric === "angle";
+    // スケール: 6m × 6m の領域を width × height にマッピング (1m = w / 6 px)
+    const fieldSize = 6.0;
+    const scale = w / fieldSize;
+    const originX = w / 2;
+    const originY = h / 2;
 
-    if (scopeState.chartType === "bar") {
-      drawBarChart(ctx, width, height, isAngle);
-    } else {
-      drawLineChart(ctx, width, height, isAngle);
-    }
-
-    ctx.restore();
-    requestAnimationFrame(renderScopeCanvas);
-  }
-
-  // --- 折れ線グラフ (Line Chart) 描画 ---
-  function drawLineChart(ctx, width, height, isAngle) {
-    const isAll = scopeState.selectedMotor === "all";
-    const hasErrorArea = scopeState.showError;
-    const mainHeight = hasErrorArea ? height * 0.68 : height;
-    const splitGap = 6;
-    const errTop = mainHeight + splitGap;
-    const errHeight = height - errTop;
-
-    // メイン波形エリア描画
-    drawMainLineArea(ctx, 0, 0, width, mainHeight, isAngle, isAll);
-
-    // 追従偏差波形エリア描画 (追従偏差表示がONの場合のみ)
-    if (hasErrorArea && errHeight > 25) {
-      drawErrorLineArea(ctx, 0, errTop, width, errHeight, isAngle, isAll);
-    }
-  }
-
-  function drawMainLineArea(ctx, left, top, width, height, isAngle, isAll) {
-    const padLeft = 45;
-    const padRight = 15;
-    const padTop = 15;
-    const padBottom = 20;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    if (plotW <= 0 || plotH <= 0) return;
-
-    const motors = isAll ? [0, 1, 2, 3] : [parseInt(scopeState.selectedMotor, 10) || 0];
-    const mod = scopeState.selectedModule;
-
-    // Y軸レンジの自動算出
-    let minVal = -10.0;
-    let maxVal = 10.0;
-    let hasData = false;
-
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length > 0) {
-        hasData = true;
-        for (const p of buf) {
-          const t = isAngle ? p.targetAngle : p.targetSpeed;
-          const a = isAngle ? p.angle : p.speed;
-          if (scopeState.showTarget) minVal = Math.min(minVal, t), maxVal = Math.max(maxVal, t);
-          if (scopeState.showActual) minVal = Math.min(minVal, a), maxVal = Math.max(maxVal, a);
-        }
-      }
-    });
-
-    const margin = Math.max(5.0, (maxVal - minVal) * 0.15);
-    minVal -= margin;
-    maxVal += margin;
-    const valRange = maxVal - minVal || 1.0;
-
-    // 背景方眼グリッド線
+    // 1. グリッド背景の描画
     ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
     ctx.lineWidth = 1;
-    ctx.setLineDash([]);
 
-    const gridRows = 5;
-    for (let i = 0; i <= gridRows; i++) {
-      const y = padTop + (plotH / gridRows) * i;
+    // 0.5m ごとの補助線
+    for (let m = -3.0; m <= 3.0; m += 0.5) {
+      const px = originX + m * scale;
+      const py = originY - m * scale;
+      // 垂直線
       ctx.beginPath();
-      ctx.moveTo(padLeft, y);
-      ctx.lineTo(padLeft + plotW, y);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
       ctx.stroke();
-
-      const val = maxVal - (valRange / gridRows) * i;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
-      ctx.font = "10px Consolas, monospace";
-      ctx.textAlign = "right";
-      ctx.fillText(val.toFixed(0), padLeft - 6, y + 3);
+      // 水平線
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(w, py);
+      ctx.stroke();
     }
 
-    if (!hasData) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
-      ctx.font = "12px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("テレメトリ待機中...", padLeft + plotW / 2, padTop + plotH / 2);
-      return;
-    }
-
-    // 基準時刻の取得
-    let latestTime = 0;
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length > 0) latestTime = Math.max(latestTime, buf[buf.length - 1].time);
-    });
-    if (latestTime === 0) return;
-
-    const startTime = latestTime - scopeState.rangeSeconds;
-    const timeToX = (t) => padLeft + Math.max(0, Math.min(plotW, ((t - startTime) / scopeState.rangeSeconds) * plotW));
-    const valToY = (v) => padTop + plotH - ((v - minVal) / valRange) * plotH;
-
-    // 各モータの波形描画
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length < 2) return;
-
-      const mColor = isAll ? MOTOR_COLORS[m] : "#fdd663";
-      const targetColor = isAll ? MOTOR_COLORS[m] : "#4dc9f6";
-
-      // 1. 目標値ライン
-      if (scopeState.showTarget) {
-        ctx.strokeStyle = targetColor;
-        ctx.lineWidth = isAll ? 1.5 : 2;
-        if (isAll) {
-          ctx.setLineDash([4, 4]); // 全モータ時は点線で目標値を区別
-        } else {
-          ctx.setLineDash([]);
-        }
-        ctx.beginPath();
-        let started = false;
-        for (const p of buf) {
-          if (p.time < startTime) continue;
-          const x = timeToX(p.time);
-          const y = valToY(isAngle ? p.targetAngle : p.targetSpeed);
-          if (!started) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
-          }
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-
-      // 2. 実測値ライン
-      if (scopeState.showActual) {
-        ctx.strokeStyle = mColor;
-        ctx.lineWidth = isAll ? 2 : 2.5;
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        let started = false;
-        for (const p of buf) {
-          if (p.time < startTime) continue;
-          const x = timeToX(p.time);
-          const y = valToY(isAngle ? p.angle : p.speed);
-          if (!started) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
-          }
-        }
-        ctx.stroke();
-      }
-
-      // 3. リミットスイッチ縦線イベントマーカー
-      if (scopeState.showSw) {
-        for (const p of buf) {
-          if (p.time < startTime) continue;
-          if (p.swTriggers && p.swTriggers.some(Boolean)) {
-            const x = timeToX(p.time);
-            ctx.strokeStyle = "#f28b82";
-            ctx.lineWidth = 1.2;
-            ctx.setLineDash([4, 4]);
-            ctx.beginPath();
-            ctx.moveTo(x, padTop);
-            ctx.lineTo(x, padTop + plotH);
-            ctx.stroke();
-            ctx.setLineDash([]);
-
-            for (let i = 0; i < 4; i++) {
-              if (p.swTriggers[i]) {
-                ctx.fillStyle = "#f28b82";
-                ctx.font = "bold 9px Consolas, monospace";
-                ctx.textAlign = "center";
-                ctx.fillText(`SW${i + 1} ON`, x, padTop + 10 + i * 11);
-              }
-            }
-          }
-        }
-      }
-    });
-  }
-
-  function drawErrorLineArea(ctx, left, top, width, height, isAngle, isAll) {
-    const padLeft = 45;
-    const padRight = 15;
-    const padTop = 10;
-    const padBottom = 15;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    if (plotW <= 0 || plotH <= 0) return;
-
-    const motors = isAll ? [0, 1, 2, 3] : [parseInt(scopeState.selectedMotor, 10) || 0];
-    const mod = scopeState.selectedModule;
-
-    // 偏差レンジの算出 (0を中心に上下対称)
-    let maxAbsErr = 5.0;
-    let hasData = false;
-
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length > 0) {
-        hasData = true;
-        for (const p of buf) {
-          const e = Math.abs(isAngle ? p.errorAngle : p.errorSpeed);
-          maxAbsErr = Math.max(maxAbsErr, e);
-        }
-      }
-    });
-    maxAbsErr = Math.ceil(maxAbsErr * 1.2);
-
-    const valToY = (err) => padTop + plotH / 2 - (err / maxAbsErr) * (plotH / 2);
-
-    // ゼロ基準線 (中央の白い実線)
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([]);
-    const zeroY = valToY(0);
+    // 中心軸 (X軸: 赤, Y軸: 緑)
+    ctx.strokeStyle = "rgba(234, 67, 53, 0.4)";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(padLeft, zeroY);
-    ctx.lineTo(padLeft + plotW, zeroY);
+    ctx.moveTo(originX, 0);
+    ctx.lineTo(originX, h);
     ctx.stroke();
 
-    // Y軸目盛りラベル
-    ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
-    ctx.font = "10px Consolas, monospace";
-    ctx.textAlign = "right";
-    ctx.fillText(`+${maxAbsErr}`, padLeft - 6, padTop + 8);
-    ctx.fillText("0", padLeft - 6, zeroY + 3);
-    ctx.fillText(`-${maxAbsErr}`, padLeft - 6, padTop + plotH);
+    ctx.strokeStyle = "rgba(52, 168, 83, 0.4)";
+    ctx.beginPath();
+    ctx.moveTo(0, originY);
+    ctx.lineTo(w, originY);
+    ctx.stroke();
 
-    if (!hasData) return;
-
-    let latestTime = 0;
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length > 0) latestTime = Math.max(latestTime, buf[buf.length - 1].time);
-    });
-    if (latestTime === 0) return;
-
-    const startTime = latestTime - scopeState.rangeSeconds;
-    const timeToX = (t) => padLeft + Math.max(0, Math.min(plotW, ((t - startTime) / scopeState.rangeSeconds) * plotW));
-
-    // 各モータの偏差ライン描画
-    motors.forEach(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      if (buf.length < 2) return;
-
-      const errColor = isAll ? MOTOR_COLORS[m] : "#81c995";
-      ctx.strokeStyle = errColor;
-      ctx.lineWidth = 1.5;
+    // 2. 走行軌跡 (Trail) の描画
+    if (simTrail.length > 1) {
+      ctx.strokeStyle = "rgba(66, 133, 244, 0.7)";
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
-      let started = false;
-      for (const p of buf) {
-        if (p.time < startTime) continue;
-        const x = timeToX(p.time);
-        const y = valToY(isAngle ? p.errorAngle : p.errorSpeed);
-        if (!started) {
-          ctx.moveTo(x, y);
-          started = true;
-        } else {
-          ctx.lineTo(x, y);
-        }
+      for (let i = 0; i < simTrail.length; i++) {
+        // REP-103: ワールド座標 (X: 前, Y: 左) -> Canvas (px = originX - y * scale, py = originY - x * scale)
+        const px = originX - simTrail[i].y * scale;
+        const py = originY - simTrail[i].x * scale;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
       }
       ctx.stroke();
-    });
-  }
-
-  // --- 棒グラフ (Bar Chart) リアルタイム描画 ---
-  function drawBarChart(ctx, width, height, isAngle) {
-    const padLeft = 55;
-    const padRight = 25;
-    const padTop = 35;
-    const padBottom = 45;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    if (plotW <= 0 || plotH <= 0) return;
-
-    const isAll = scopeState.selectedMotor === "all";
-    const motors = isAll ? [0, 1, 2, 3] : [parseInt(scopeState.selectedMotor, 10) || 0];
-    const mod = scopeState.selectedModule;
-
-    // 表示する系列の判定
-    const activeSeries = [];
-    if (scopeState.showTarget) activeSeries.push({ key: "target", color: "#4dc9f6", label: "目標" });
-    if (scopeState.showActual) activeSeries.push({ key: "actual", color: "#fdd663", label: "実測" });
-    if (scopeState.showError) activeSeries.push({ key: "error", color: "#81c995", label: "偏差" });
-
-    // 各モータの最新サンプル値を取得
-    const motorData = motors.map(m => {
-      const buf = scopeState.buffers.get(`${mod}_${m}`) || [];
-      const last = buf.length > 0 ? buf[buf.length - 1] : null;
-      const target = last ? (isAngle ? last.targetAngle : last.targetSpeed) : 0.0;
-      const actual = last ? (isAngle ? last.angle : last.speed) : 0.0;
-      const error = last ? (isAngle ? last.errorAngle : last.errorSpeed) : 0.0;
-      const limitSw = last ? last.limitSw : [false, false, false, false];
-      return { motor: m, target, actual, error, limitSw };
-    });
-
-    // 最大絶対値スケールの算出 (0を中心に上下対称)
-    let maxAbsVal = 5.0;
-    motorData.forEach(d => {
-      if (scopeState.showTarget) maxAbsVal = Math.max(maxAbsVal, Math.abs(d.target));
-      if (scopeState.showActual) maxAbsVal = Math.max(maxAbsVal, Math.abs(d.actual));
-      if (scopeState.showError) maxAbsVal = Math.max(maxAbsVal, Math.abs(d.error));
-    });
-    maxAbsVal = Math.max(5.0, Math.ceil(maxAbsVal * 1.2));
-
-    const zeroY = padTop + plotH / 2;
-    const valToY = (v) => zeroY - (v / maxAbsVal) * (plotH / 2);
-
-    // 水平グリッド線と目盛り数値
-    const gridSteps = [-maxAbsVal, -maxAbsVal / 2, 0, maxAbsVal / 2, maxAbsVal];
-    gridSteps.forEach(val => {
-      const y = valToY(val);
-      ctx.strokeStyle = val === 0 ? "rgba(255, 255, 255, 0.3)" : "rgba(255, 255, 255, 0.08)";
-      ctx.lineWidth = val === 0 ? 1.5 : 1;
-      ctx.setLineDash(val === 0 ? [] : [2, 2]);
-      ctx.beginPath();
-      ctx.moveTo(padLeft, y);
-      ctx.lineTo(padLeft + plotW, y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
-      ctx.font = "10px Consolas, monospace";
-      ctx.textAlign = "right";
-      const sign = val > 0 ? "+" : "";
-      ctx.fillText(`${sign}${val.toFixed(0)}`, padLeft - 8, y + 3);
-    });
-
-    if (activeSeries.length === 0) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
-      ctx.font = "13px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("上部のチェックボックスで表示系列を選択してください", padLeft + plotW / 2, padTop + plotH / 2);
-      return;
     }
 
-    // 各モータグループのバー描画
-    const groupW = plotW / motors.length;
-    const seriesCount = activeSeries.length;
-    const barW = Math.min(36, Math.max(12, (groupW * 0.7) / seriesCount));
-    const gap = 4;
-    const totalBarsW = seriesCount * barW + (seriesCount - 1) * gap;
+    // 3. ロボット本体の描画
+    const robotPx = originX - pose.y * scale;
+    const robotPy = originY - pose.x * scale;
+    const robotHeadingRad = -(pose.theta_deg * Math.PI) / 180.0;
 
-    motorData.forEach((d, groupIdx) => {
-      const groupCenterX = padLeft + groupIdx * groupW + groupW / 2;
-      const startX = groupCenterX - totalBarsW / 2;
+    ctx.save();
+    ctx.translate(robotPx, robotPy);
+    ctx.rotate(robotHeadingRad);
 
-      // モータ名ラベル印字
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 13px 'Segoe UI', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(`M${d.motor + 1}`, groupCenterX, padTop + plotH + 20);
+    const robotBodyW = 0.35 * scale; // 35cm幅
+    const robotBodyL = 0.40 * scale; // 40cm長
 
-      // リミットスイッチ状態表示 (該当モータのスイッチがONの場合)
-      if (d.limitSw && d.limitSw[d.motor]) {
-        ctx.fillStyle = "#f28b82";
-        ctx.font = "bold 10px Consolas, monospace";
-        ctx.fillText("● SW ON", groupCenterX, padTop + plotH + 34);
-      }
+    // シャシー本体
+    ctx.fillStyle = "rgba(30, 144, 255, 0.85)";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(-robotBodyW / 2, -robotBodyL / 2, robotBodyW, robotBodyL, 6);
+    } else {
+      ctx.rect(-robotBodyW / 2, -robotBodyL / 2, robotBodyW, robotBodyL);
+    }
+    ctx.fill();
+    ctx.stroke();
 
-      // 各系列のバーを描画
-      activeSeries.forEach((s, sIdx) => {
-        const val = d[s.key];
-        const barX = startX + sIdx * (barW + gap);
-        const barY = valToY(Math.max(0, val));
-        const barH = Math.max(2, Math.abs((val / maxAbsVal) * (plotH / 2)));
-        const renderY = val >= 0 ? zeroY - barH : zeroY;
+    // 車輪 (黒い車輪 4個)
+    const wheelW = 0.06 * scale;
+    const wheelL = 0.12 * scale;
+    ctx.fillStyle = "#111318";
+    ctx.strokeStyle = "#5f6368";
+    ctx.lineWidth = 1;
 
-        ctx.fillStyle = s.color;
-        ctx.fillRect(barX, renderY, barW, barH);
+    const wheels = [
+      { x: -robotBodyW / 2, y: -robotBodyL / 2 + wheelL / 2 },
+      { x: robotBodyW / 2 - wheelW, y: -robotBodyL / 2 + wheelL / 2 },
+      { x: -robotBodyW / 2, y: robotBodyL / 2 - wheelL * 1.5 },
+      { x: robotBodyW / 2 - wheelW, y: robotBodyL / 2 - wheelL * 1.5 },
+    ];
+    wheels.forEach((wh) => {
+      ctx.fillRect(wh.x, wh.y, wheelW, wheelL);
+      ctx.strokeRect(wh.x, wh.y, wheelW, wheelL);
+    });
 
-        // バーの輪郭線
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(barX, renderY, barW, barH);
+    // 進行方向の矢印 (Front: 上向き -Y方向)
+    ctx.fillStyle = "#ea4335";
+    ctx.beginPath();
+    ctx.moveTo(0, -robotBodyL / 2 - 8);
+    ctx.lineTo(8, -robotBodyL / 2 + 6);
+    ctx.lineTo(-8, -robotBodyL / 2 + 6);
+    ctx.closePath();
+    ctx.fill();
 
-        // バー先端の数値印字
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "9px Consolas, monospace";
-        ctx.textAlign = "center";
-        const textY = val >= 0 ? renderY - 4 : renderY + barH + 11;
-        const sign = val > 0 ? "+" : "";
-        ctx.fillText(`${sign}${val.toFixed(1)}`, barX + barW / 2, textY);
+    ctx.restore();
+  }
+
+  function updateSimLimitsUI(mdds) {
+    const container = document.getElementById("sim-limits-container");
+    if (!container) return;
+
+    let html = "";
+    mdds.forEach((mdd) => {
+      activeLimitSwitches[mdd.name] = mdd.limits;
+      html += `
+        <div class="sim-mdd-limit-block">
+          <div class="sim-mdd-limit-title">
+            <span><strong>${mdd.name}</strong> (${mdd.base_id})</span>
+            <span class="badge ${mdd.status === 1 ? 'badge-success' : 'badge-warning'}">
+              ${mdd.status === 1 ? 'Running' : 'Setup待ち'}
+            </span>
+          </div>
+          <div class="sim-sw-btn-group">
+            ${[0, 1, 2, 3].map(idx => `
+              <button class="sim-sw-btn ${mdd.limits[idx] ? 'active' : ''}" 
+                      onclick="window.toggleSimLimitSwitch('${mdd.name}', ${idx}, ${!mdd.limits[idx]})">
+                <span class="indicator-dot"></span>
+                <span>SW${idx + 1}: ${mdd.limits[idx] ? 'ON' : 'OFF'}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    });
+    container.innerHTML = html;
+  }
+
+  window.toggleSimLimitSwitch = async (mddName, switchIndex, nextState) => {
+    try {
+      await fetch("/api/sim/limit_switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mdd: mddName, index: switchIndex, state: nextState }),
       });
+    } catch (err) {
+      console.error("リミットSWトグル失敗:", err);
+    }
+  };
+
+  function updateSimSolenoidsUI(solenoids) {
+    const container = document.getElementById("sim-solenoids-container");
+    if (!container) return;
+
+    let html = "";
+    solenoids.forEach((sol) => {
+      html += `
+        <div style="margin-bottom: 12px;">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">
+            ${sol.name} (${sol.base_id})
+          </div>
+          <div class="sim-solenoids-grid">
+            ${sol.valves.map((v, i) => `
+              <div class="sim-valve-item ${v ? 'active' : ''}">
+                <div class="valve-dot"></div>
+                <span>CH${i + 1}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
     });
+    container.innerHTML = html || '<div class="placeholder-text">電磁弁モジュールなし</div>';
   }
 
-  // --- スコープのイベントリスナー ---
-  if (selScopeModule) {
-    selScopeModule.addEventListener("change", (e) => {
-      scopeState.selectedModule = e.target.value;
+  function updateSimServosUI(servos) {
+    const container = document.getElementById("sim-servos-container");
+    if (!container) return;
+
+    let html = "";
+    servos.forEach((srv) => {
+      html += `
+        <div style="margin-bottom: 12px;">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">
+            ${srv.name} (${srv.base_id})
+          </div>
+          <div class="sim-servos-grid">
+            ${srv.angles.map((ang, i) => `
+              <div class="sim-servo-row">
+                <span class="sim-servo-label">CH${i + 1}:</span>
+                <div class="sim-servo-bar-bg">
+                  <div class="sim-servo-bar-fill" style="width: ${(ang / 180.0) * 100}%;"></div>
+                </div>
+                <span class="sim-servo-val">${ang}°</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
     });
+    container.innerHTML = html || '<div class="placeholder-text">サーボモジュールなし</div>';
   }
 
-  if (selScopeMotor) {
-    selScopeMotor.addEventListener("change", (e) => {
-      scopeState.selectedMotor = e.target.value;
-      updateScopeLegend();
-    });
-  }
-
-  if (selScopeChartType) {
-    selScopeChartType.addEventListener("change", (e) => {
-      scopeState.chartType = e.target.value;
-      if (groupScopeRange) {
-        groupScopeRange.style.display = scopeState.chartType === "bar" ? "none" : "flex";
-      }
-      updateScopeLegend();
-    });
-  }
-
-  if (selScopeMetric) {
-    selScopeMetric.addEventListener("change", (e) => {
-      scopeState.selectedMetric = e.target.value;
-    });
-  }
-
-  if (selScopeRange) {
-    selScopeRange.addEventListener("change", (e) => {
-      scopeState.rangeSeconds = parseInt(e.target.value, 10) || 5;
-    });
-  }
-
-  if (chkScopeShowTarget) {
-    chkScopeShowTarget.addEventListener("change", (e) => {
-      scopeState.showTarget = e.target.checked;
-      updateScopeStatCardsVisibility();
-      updateScopeLegend();
-    });
-  }
-
-  if (chkScopeShowActual) {
-    chkScopeShowActual.addEventListener("change", (e) => {
-      scopeState.showActual = e.target.checked;
-      updateScopeStatCardsVisibility();
-      updateScopeLegend();
-    });
-  }
-
-  if (chkScopeShowError) {
-    chkScopeShowError.addEventListener("change", (e) => {
-      scopeState.showError = e.target.checked;
-      updateScopeStatCardsVisibility();
-      updateScopeLegend();
-    });
-  }
-
-  if (chkScopeShowSw) {
-    chkScopeShowSw.addEventListener("change", (e) => {
-      scopeState.showSw = e.target.checked;
-      updateScopeStatCardsVisibility();
-      updateScopeLegend();
-    });
-  }
-
-  if (btnScopePause) {
-    btnScopePause.addEventListener("click", () => {
-      scopeState.isPaused = !scopeState.isPaused;
-      if (scopeState.isPaused) {
-        btnScopePause.innerHTML = '<i class="fa-solid fa-play"></i> 再開';
-        btnScopePause.className = "btn btn-success btn-sm";
-      } else {
-        btnScopePause.innerHTML = '<i class="fa-solid fa-pause"></i> 一時停止';
-        btnScopePause.className = "btn btn-secondary btn-sm";
+  // 位置リセット & 軌跡クリアボタンのリスナー
+  const btnSimReset = document.getElementById("btn-sim-reset-pose");
+  if (btnSimReset) {
+    btnSimReset.addEventListener("click", async () => {
+      try {
+        await fetch("/api/sim/reset_pose", { method: "POST" });
+        simTrail.length = 0;
+        showNotification("仮想ロボット位置を (0, 0, 0) にリセットしました。", "success");
+      } catch (err) {
+        showNotification("位置リセットに失敗しました", "error");
       }
     });
   }
 
-  if (btnScopeExportCsv) {
-    btnScopeExportCsv.addEventListener("click", () => {
-      const isAngle = scopeState.selectedMetric === "angle";
-      const isAll = scopeState.selectedMotor === "all";
-      const mod = scopeState.selectedModule;
-
-      if (isAll) {
-        // 全モータまとめてCSV出力
-        const b0 = scopeState.buffers.get(`${mod}_0`) || [];
-        if (b0.length === 0) {
-          alert("エクスポート可能な波形データがありません。");
-          return;
-        }
-        let csv = "time,m1_target,m1_actual,m1_err,m2_target,m2_actual,m2_err,m3_target,m3_actual,m3_err,m4_target,m4_actual,m4_err\n";
-        for (let i = 0; i < b0.length; i++) {
-          const rowTime = b0[i].time.toFixed(4);
-          const vals = [];
-          for (let m = 0; m < 4; m++) {
-            const b = scopeState.buffers.get(`${mod}_${m}`) || [];
-            const p = b[i] || b[b.length - 1] || {};
-            const t = isAngle ? (p.targetAngle || 0) : (p.targetSpeed || 0);
-            const a = isAngle ? (p.angle || 0) : (p.speed || 0);
-            const e = isAngle ? (p.errorAngle || 0) : (p.errorSpeed || 0);
-            vals.push(`${t.toFixed(2)},${a.toFixed(2)},${e.toFixed(2)}`);
-          }
-          csv += `${rowTime},${vals.join(",")}\n`;
-        }
-
-        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `telemetry_${mod}_AllMotors_${Date.now()}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-      } else {
-        const m = parseInt(scopeState.selectedMotor, 10) || 0;
-        const key = `${mod}_${m}`;
-        const buf = scopeState.buffers.get(key) || [];
-        if (buf.length === 0) {
-          alert("エクスポート可能な波形データがありません。");
-          return;
-        }
-
-        let csv = "time,target,actual,error,sw1,sw2,sw3,sw4\n";
-        for (const p of buf) {
-          const t = isAngle ? p.targetAngle : p.targetSpeed;
-          const a = isAngle ? p.angle : p.speed;
-          const e = isAngle ? p.errorAngle : p.errorSpeed;
-          const sw = p.limitSw || [false, false, false, false];
-          csv += `${p.time.toFixed(4)},${t.toFixed(2)},${a.toFixed(2)},${e.toFixed(2)},${sw[0] ? 1 : 0},${sw[1] ? 1 : 0},${sw[2] ? 1 : 0},${sw[3] ? 1 : 0}\n`;
-        }
-
-        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `telemetry_${mod}_M${m + 1}_${Date.now()}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-      }
+  const btnSimClearTrail = document.getElementById("btn-sim-clear-trail");
+  if (btnSimClearTrail) {
+    btnSimClearTrail.addEventListener("click", () => {
+      simTrail.length = 0;
+      drawSimCanvas(lastSimPose);
+      showNotification("走行軌跡をクリアしました。", "info");
     });
   }
-
-  // 初期化
-  updateScopeModuleSelect();
-  updateScopeLegend();
-  updateScopeStatCardsVisibility();
-
-  // 描画ループ起動
-  requestAnimationFrame(renderScopeCanvas);
 });

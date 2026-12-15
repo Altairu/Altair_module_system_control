@@ -2,6 +2,8 @@ package com.altair.modulecontrol
 
 import com.altair.modulecontrol.controller.ModuleController
 import com.altair.modulecontrol.controller.RobomasController
+import com.altair.modulecontrol.controller.RobStrideController
+import com.altair.modulecontrol.model.RobStrideParams
 import com.altair.modulecontrol.model.MddFeedbackState
 import com.altair.modulecontrol.model.MddParameters
 import com.altair.modulecontrol.model.ModuleEntry
@@ -141,5 +143,32 @@ class EthCanProtocolAndControllerTest {
         val payload = frames["" to 0x200]!!
         assertEquals(0x13.toByte(), payload[0])
         assertEquals(0x88.toByte(), payload[1])
+    }
+
+    @Test
+    fun robostrideEncodeAndFeedback() {
+        val (cid, data) = RobStrideController.encodeParamU8(1, RobStrideController.IDX_RUN_MODE, 2)
+        assertEquals((18L shl 24) or (0xFDL shl 8) or 1L, cid)
+        assertArrayEquals(byteArrayOf(0x05, 0x70, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00), data)
+
+        val rsCtrl = RobStrideController()
+        val rsMod = ModuleEntry(
+            name = "RS1",
+            type = "robostride",
+            baseId = "1",
+            robostride = RobStrideParams(motorModel = "rs01", controlMode = "speed")
+        )
+        val fbFrame = CanFrameEvent(
+            direction = "RX",
+            channel = "can1",
+            id = (2L shl 24) or (1L shl 8),
+            isExtended = true,
+            dlc = 8,
+            data = byteArrayOf(0x7F.toByte(), 0xFF.toByte(), 0x7F.toByte(), 0xFF.toByte(), 0x7F.toByte(), 0xFF.toByte(), 0x01, 0x2C),
+            timestampMs = 100L
+        )
+        val fb = rsCtrl.applyFeedback(rsMod, fbFrame)!!
+        assertTrue(fb.online)
+        assertEquals(30.0, fb.temperature, 0.1)
     }
 }

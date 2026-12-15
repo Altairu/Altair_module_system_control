@@ -1317,6 +1317,8 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
         let mut last_mdd_feedback_sent = tokio::time::Instant::now();
         let mut last_robomas_feedback_sent: std::collections::HashMap<String, tokio::time::Instant> =
             std::collections::HashMap::new();
+        let mut last_robostride_feedback_sent: std::collections::HashMap<String, tokio::time::Instant> =
+            std::collections::HashMap::new();
         let mut last_vesc_feedback_sent: std::collections::HashMap<String, tokio::time::Instant> =
             std::collections::HashMap::new();
         let mut last_can_rx_sent: std::collections::HashMap<u32, tokio::time::Instant> =
@@ -1389,6 +1391,15 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                             }
                         }
                         last_robomas_feedback_sent.insert(name.clone(), now);
+                    }
+                    WsEvent::RobStrideFeedback { name, .. } => {
+                        let now = tokio::time::Instant::now();
+                        if let Some(prev) = last_robostride_feedback_sent.get(name) {
+                            if now.duration_since(*prev) < Duration::from_millis(20) {
+                                continue;
+                            }
+                        }
+                        last_robostride_feedback_sent.insert(name.clone(), now);
                     }
                     WsEvent::VescFeedback { name, .. } => {
                         let now = tokio::time::Instant::now();
@@ -1518,6 +1529,20 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                     "robomas_reset_zero" => {
                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
                         mm.reset_robomas_zero(name);
+                    }
+                    "robostride_cmd" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let target = val.get("target").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let mode = val.get("mode").and_then(|v| v.as_str());
+                        let kp = val.get("kp").and_then(|v| v.as_f64()).unwrap_or(20.0);
+                        let kd = val.get("kd").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                        let torque_ff = val.get("torque_ff").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let enable = val.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+                        mm.set_robostride_command(name, target, mode, kp, kd, torque_ff, enable);
+                    }
+                    "robostride_reset_zero" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        mm.reset_robostride_zero(name);
                     }
                     "vesc_cmd" => {
                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
