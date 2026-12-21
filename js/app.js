@@ -4291,6 +4291,17 @@ _calc_kinematics()
 `;
   });
 
+  // Blockly生成コードの制御周期 (Hz) を取得するヘルパー
+  function getBlocklyRateHz() {
+    const sel = document.getElementById("sel-blockly-rate");
+    const raw = sel ? sel.value : localStorage.getItem("altair_blockly_rate_hz");
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+    return 1000;
+  }
+
   // フルPythonコードに組み立てるヘルパー
   function generatePythonCode(blocklyCode) {
     // すべての行に対して一律で 12スペース（tryブロックのインデント）を動的に付与する
@@ -4340,7 +4351,7 @@ ${indentedCode}
 def main(args=None):
     rclpy.init(args=args)
     behavior = BlocklyBehavior("blockly_behavior_node")
-    behavior.run(rate_hz=500.0)
+    behavior.run(rate_hz=${getBlocklyRateHz().toFixed(1)})
 
 if __name__ == '__main__':
     main()
@@ -4540,21 +4551,41 @@ if __name__ == '__main__':
   }
 
   // リアルタイムにコードを生成＆プレビュー
-  if (workspace) {
-    workspace.addChangeListener(() => {
-      try {
-        const rawCode = Blockly.Python.workspaceToCode(workspace);
-        const fullPython = generatePythonCode(rawCode);
-        const codeArea = document.getElementById("blockly-code-area");
-        if (codeArea) {
-          codeArea.textContent = fullPython;
-        }
-      } catch (err) {
-        const codeArea = document.getElementById("blockly-code-area");
-        if (codeArea) {
-          codeArea.textContent = "# コード自動生成エラー: " + err.message;
-        }
+  function updateBlocklyCodePreview() {
+    if (!workspace) return;
+    try {
+      const rawCode = Blockly.Python.workspaceToCode(workspace);
+      const fullPython = generatePythonCode(rawCode);
+      const codeArea = document.getElementById("blockly-code-area");
+      if (codeArea) {
+        codeArea.textContent = fullPython;
       }
+    } catch (err) {
+      const codeArea = document.getElementById("blockly-code-area");
+      if (codeArea) {
+        codeArea.textContent = "# コード自動生成エラー: " + err.message;
+      }
+    }
+  }
+
+  if (workspace) {
+    workspace.addChangeListener(updateBlocklyCodePreview);
+  }
+
+  // Blockly制御周期セレクターの初期化と変更イベント
+  const selBlocklyRate = document.getElementById("sel-blockly-rate");
+  if (selBlocklyRate) {
+    const savedRate = localStorage.getItem("altair_blockly_rate_hz");
+    if (savedRate === "100" || savedRate === "500" || savedRate === "1000") {
+      selBlocklyRate.value = savedRate;
+    } else {
+      selBlocklyRate.value = "1000";
+    }
+    selBlocklyRate.addEventListener("change", () => {
+      const rate = getBlocklyRateHz();
+      localStorage.setItem("altair_blockly_rate_hz", String(rate));
+      updateBlocklyCodePreview();
+      appendTerminalLog(el.behaviorTerminal, `[SYSTEM] Blocklyコードの制御周期を ${rate}Hz に変更しました`, "system-msg");
     });
   }
 
