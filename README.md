@@ -10,7 +10,7 @@ Node.js や npm、ROS2 環境を必要とせず、Rust と Tauri v2 によって
 * Ethernet-CAN 基板および USB-to-CAN の両方に対応し、GUI上でワンクリックで切り替えと接続ができます。Ethernet-CAN 利用時は、全体の送信チャンネルだけでなくモジュールごとに CAN1 / CAN2 / 両方 を個別に指定できます。
 * MDD、サーボ、電磁弁に加えて、DJI RoboMaster モーターの M3508 P19 / M2006 P36 / GM6020 に対応しています。電流 / 電圧指令、速度 PID、位置 PID のカスケード制御、多回転角度の積算とゼロ点リセットを行えます。
 * モジュール構成を JSON プロファイルとして保存や切り替え、インポート、エクスポートが可能です。
-* Google Blockly を用いたビジュアルプログラミングから Python コードを自動生成し、足回り運動学ブロックやゲームパッド連動、RoboMaster モーター制御ブロックを含む動作プログラムをそのまま実行できます。
+* Google Blockly を用いたビジュアルプログラミングから Python コードを自動生成し、足回り運動学ブロックやゲームパッド連動、RoboMaster モーター制御ブロックを含む動作プログラムをそのまま実行できます。生成コードの制御周期は 100Hz / 500Hz / 1000Hz (初期値 1000Hz) から切り替えられます。
 * PS3 / PS5 コントローラーを含むゲームパッド入力に対応しています。PS3 コントローラーの認識には、Windows 側で利用できる状態にするための対応ドライバーが必要な場合があります。
 
 ## システム構成
@@ -20,7 +20,7 @@ flowchart LR
     UI["Tauri v2 Window (WebView2)"] <-->|"HTTP REST / WebSocket"| Server["Rust Backend (axum + tokio)"]
     Behavior["Python Behavior Process"] <-->|"WebSocket"| Server
     Server <-->|"self_update"| GH["GitHub Releases"]
-    Server -->|"100Hz Control Loop"| MM["Rust Module Manager"]
+    Server -->|"100-1000Hz Control Loop"| MM["Rust Module Manager"]
     MM <-->|"TCP 20B TX / 60B RX"| EthBridge["Rust Ethernet-CAN Bridge"]
     MM <-->|"Serial slcan"| UsbBridge["Rust USB-CAN Bridge"]
     EthBridge <-->|"192.168.2.123:5000"| Board["LANtoCAN Board"]
