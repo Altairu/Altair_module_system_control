@@ -3,7 +3,7 @@
 
 #define MyAppName "Altair_module_system_control"
 #ifndef MyAppVersion
-#define MyAppVersion "2.0.66"
+#define MyAppVersion "2.0.67"
 #endif
 #define MyAppPublisher "Altair"
 #define MyAppURL "https://github.com/Altairu/Altair_module_system_control"
