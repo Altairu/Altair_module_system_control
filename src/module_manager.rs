@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -553,9 +553,13 @@ struct ManagerInner {
     mdd_param_sent_at: HashMap<String, Instant>,
     mdd_param_confirmed: HashMap<String, bool>,
     mdd_zero_status_count: HashMap<String, u32>,
+    mdd_sending_single: HashSet<String>,
+    mdd_auto_send_last_attempt: HashMap<String, Instant>,
+    mdd_auto_send_fail_count: HashMap<String, u32>,
     send_session_id: u64,
     is_running: bool,
     is_sending_params: bool,
+    emergency_stopped: bool,
 }
 
 /// Altair Module Manager
@@ -589,9 +593,13 @@ impl ModuleManager {
                 mdd_param_sent_at: HashMap::new(),
                 mdd_param_confirmed: HashMap::new(),
                 mdd_zero_status_count: HashMap::new(),
+                mdd_sending_single: HashSet::new(),
+                mdd_auto_send_last_attempt: HashMap::new(),
+                mdd_auto_send_fail_count: HashMap::new(),
                 send_session_id: 0,
                 is_running: false,
                 is_sending_params: false,
+                emergency_stopped: false,
             })),
             send_can_fn,
             send_ext_can_fn: Arc::new(Mutex::new(None)),
@@ -627,8 +635,26 @@ impl ModuleManager {
 
         let mut g = self.inner.lock().unwrap();
         g.config = loaded_cfg;
-        g.mdd_feedback_cache.clear();
         let is_running = g.is_running;
+        // 既存MDDの状態キャッシュを退避し、構成更新時にも稼働中MDDの状態を壊さないようにする
+        let prev_cache = std::mem::take(&mut g.mdd_feedback_cache);
+        let active_mdd_names: HashSet<String> = g
+            .config
+            .modules
+            .iter()
+            .filter(|m| m.module_type == "mdd")
+            .map(|m| m.name.clone())
+            .collect();
+        g.mdd_param_confirmed
+            .retain(|k, _| active_mdd_names.contains(k));
+        g.mdd_param_sent_at
+            .retain(|k, _| active_mdd_names.contains(k));
+        g.mdd_zero_status_count
+            .retain(|k, _| active_mdd_names.contains(k));
+        g.mdd_auto_send_last_attempt
+            .retain(|k, _| active_mdd_names.contains(k));
+        g.mdd_auto_send_fail_count
+            .retain(|k, _| active_mdd_names.contains(k));
 
         let modules = g.config.modules.clone();
         for m in modules {
@@ -694,13 +720,11 @@ impl ModuleManager {
             match m.module_type.as_str() {
                 "mdd" => {
                     g.mdd_targets.entry(m.name.clone()).or_insert([0.0; 4]);
-                    g.mdd_feedback_cache.insert(
-                        m.name.clone(),
-                        MddFeedbackData {
-                            system_status: if is_running { 1 } else { 0 },
-                            ..Default::default()
-                        },
-                    );
+                    let entry = prev_cache.get(&m.name).cloned().unwrap_or(MddFeedbackData {
+                        system_status: if is_running { 1 } else { 0 },
+                        ..Default::default()
+                    });
+                    g.mdd_feedback_cache.insert(m.name.clone(), entry);
                 }
                 "servo" => {
                     g.servo_angles.entry(m.name.clone()).or_insert([90; 6]);
@@ -742,8 +766,12 @@ impl ModuleManager {
             g.mdd_targets.insert(name.to_string(), arr);
 
             let any_non_zero = arr.iter().any(|&t| t.abs() > 0.001);
-            // 制御実行中、または手動操作中（目標値指示あり）でパラメータ送信中以外は即時送信
-            if (g.is_running || any_non_zero) && !g.is_sending_params {
+            // 制御実行中、または手動操作中（目標値指示あり）でパラメータ送信中・非常停止中以外は即時送信
+            if (g.is_running || any_non_zero)
+                && !g.is_sending_params
+                && !g.mdd_sending_single.contains(name)
+                && !g.emergency_stopped
+            {
                 if let Some(m) = g.config.modules.iter().find(|m| m.name == name && m.module_type == "mdd") {
                     if let Some(base_id) = parse_hex_id(&m.base_id) {
                         let ch = resolve_module_channel(m).to_string();
@@ -970,6 +998,7 @@ impl ModuleManager {
             let mut g = self.inner.lock().unwrap();
             g.is_sending_params = false;
             g.is_running = false;
+            g.emergency_stopped = true;
             g.send_session_id = g.send_session_id.wrapping_add(1);
             let mods = g.config.modules.clone();
             for m in &mods {
@@ -1100,6 +1129,7 @@ impl ModuleManager {
     pub fn resume_control_if_ready(&self) {
         let mut g = self.inner.lock().unwrap();
         if !g.is_sending_params {
+            g.emergency_stopped = false;
             g.is_running = true;
             for st in g.robomas_states.values_mut() {
                 st.force_stop = false;
@@ -1149,10 +1179,13 @@ impl ModuleManager {
             let mut g = self.inner.lock().unwrap();
             g.send_session_id = g.send_session_id.wrapping_add(1);
             let sid = g.send_session_id;
+            g.emergency_stopped = false;
             g.is_sending_params = true;
             g.is_running = false;
             g.mdd_param_sent_at.clear();
             g.mdd_param_confirmed.clear();
+            g.mdd_auto_send_fail_count.clear();
+            g.mdd_zero_status_count.clear();
 
             let mut any_mdd = false;
             let mods = g.config.modules.clone();
@@ -1372,6 +1405,162 @@ impl ModuleManager {
         ))
     }
 
+    /// 単一のMDDに対してバックグラウンドで最新パラメータを自動再送信する
+    fn spawn_auto_send_single_mdd(&self, mod_name: String) {
+        let mgr = self.clone();
+        std::thread::spawn(move || {
+            // スレッド終了時に必ず mdd_sending_single から除去するためのガード
+            struct SendingGuard {
+                inner: Arc<Mutex<ManagerInner>>,
+                name: String,
+            }
+            impl Drop for SendingGuard {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.mdd_sending_single.remove(&self.name);
+                    }
+                }
+            }
+            let _guard = SendingGuard {
+                inner: mgr.inner.clone(),
+                name: mod_name.clone(),
+            };
+
+            let (base_id, mod_ch, params) = {
+                let g = mgr.inner.lock().unwrap();
+                if !g.config.auto_send_params || g.emergency_stopped || g.is_sending_params {
+                    return;
+                }
+                let Some(m) = g
+                    .config
+                    .modules
+                    .iter()
+                    .find(|m| m.name == mod_name && m.module_type == "mdd")
+                else {
+                    return;
+                };
+                let Some(bid) = parse_hex_id(&m.base_id) else {
+                    return;
+                };
+                (
+                    bid,
+                    resolve_module_channel(m).to_string(),
+                    m.parameters.clone().unwrap_or_default(),
+                )
+            };
+
+            let _ = mgr.ws_tx.send(WsEvent::BehaviorLog {
+                data: format!(
+                    "[AUTO-PARAM] マイコン '{}' の待機状態を検知したため、最新パラメータを自動送信します...",
+                    mod_name
+                ),
+            });
+
+            // 1. M1〜M4のPIDゲインおよび車輪径を送信 (Base ID + 0x00 .. 0x03)
+            for idx in 0..4u16 {
+                {
+                    let g = mgr.inner.lock().unwrap();
+                    if !g.config.auto_send_params || g.emergency_stopped || g.is_sending_params {
+                        return;
+                    }
+                }
+                let key = format!("m{}", idx + 1);
+                let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
+                let dir_sign: f64 = if mp.direction >= 0 { 1.0 } else { -1.0 };
+
+                let p_int = (mp.p * 1000.0).round();
+                let i_int = (mp.i * 1000.0).round();
+                let d_int = (mp.d * 1000.0).round();
+                let dia_int = (mp.diameter.abs() * dir_sign).round();
+
+                let mut payload = [0u8; 8];
+                payload[0..2].copy_from_slice(&encode_int16_le(p_int));
+                payload[2..4].copy_from_slice(&encode_int16_le(i_int));
+                payload[4..6].copy_from_slice(&encode_int16_le(d_int));
+                payload[6..8].copy_from_slice(&encode_int16_le(dia_int));
+
+                (mgr.send_can_fn)(base_id + idx, &payload, &mod_ch, true);
+                std::thread::sleep(Duration::from_millis(35));
+            }
+
+            // 2. 4chの制御モード一括送信と起動トリガ (Base ID + 0x10)
+            let mut mode_payload = [0u8; 4];
+            for idx in 0..4usize {
+                let key = format!("m{}", idx + 1);
+                let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
+                mode_payload[idx] = mp.mode;
+            }
+
+            {
+                let mut g = mgr.inner.lock().unwrap();
+                if !g.config.auto_send_params || g.emergency_stopped || g.is_sending_params {
+                    return;
+                }
+                g.mdd_param_sent_at.insert(mod_name.clone(), Instant::now());
+            }
+
+            (mgr.send_can_fn)(base_id + 0x10, &mode_payload, &mod_ch, true);
+            std::thread::sleep(Duration::from_millis(40));
+
+            // 3. 起動直後のCAN受信タイムアウト防止用に初期目標値(0)を送信しつつ status == 1 を待機
+            (mgr.send_can_fn)(base_id + 0x20, &[0u8; 8], &mod_ch, false);
+
+            let wait_start = Instant::now();
+            let mut confirmed = false;
+            while wait_start.elapsed() < Duration::from_millis(400) {
+                std::thread::sleep(Duration::from_millis(20));
+                {
+                    let g = mgr.inner.lock().unwrap();
+                    if !g.config.auto_send_params || g.emergency_stopped || g.is_sending_params {
+                        return;
+                    }
+                    if g.mdd_param_confirmed
+                        .get(&mod_name)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        confirmed = true;
+                        break;
+                    }
+                }
+                (mgr.send_can_fn)(base_id + 0x20, &[0u8; 8], &mod_ch, false);
+            }
+
+            if confirmed {
+                let mut g = mgr.inner.lock().unwrap();
+                g.mdd_auto_send_fail_count.insert(mod_name.clone(), 0);
+                if !g.emergency_stopped {
+                    g.is_running = true;
+                }
+                drop(g);
+                let _ = mgr.ws_tx.send(WsEvent::BehaviorLog {
+                    data: format!(
+                        "[AUTO-PARAM] マイコン '{}' へのパラメータ自動送信が完了しました (Ready)。",
+                        mod_name
+                    ),
+                });
+            } else {
+                let fail_cnt = {
+                    let mut g = mgr.inner.lock().unwrap();
+                    let cnt = g
+                        .mdd_auto_send_fail_count
+                        .entry(mod_name.clone())
+                        .or_insert(0);
+                    *cnt = (*cnt + 1).min(4);
+                    *cnt
+                };
+                if fail_cnt == 1 || fail_cnt == 4 {
+                    let _ = mgr.ws_tx.send(WsEvent::BehaviorLog {
+                        data: format!(
+                            "[AUTO-PARAM] マイコン '{}' の起動応答がタイムアウトしました (連続失敗: {})。再試行します。",
+                            mod_name, fail_cnt
+                        ),
+                    });
+                }
+            }
+        });
+    }
+
     pub fn handle_can_rx(&self, frame: &CanFrameEvent) {
         if frame.direction != "RX" {
             return;
@@ -1380,6 +1569,7 @@ impl ModuleManager {
         let data = &frame.data;
 
         let mut events_to_send = Vec::new();
+        let mut auto_send_targets = Vec::new();
 
         {
             let mut g = self.inner.lock().unwrap();
@@ -1421,8 +1611,12 @@ impl ModuleManager {
 
                     if status_byte == 1 {
                         g.mdd_zero_status_count.insert(mod_name.clone(), 0);
+                        g.mdd_auto_send_fail_count.insert(mod_name.clone(), 0);
                         // パラメータ送信トリガ以降の status == 1 応答をもって設定完了と判定
-                        if g.mdd_param_sent_at.contains_key(&mod_name) || is_sending {
+                        if g.mdd_param_sent_at.contains_key(&mod_name)
+                            || is_sending
+                            || g.mdd_sending_single.contains(&mod_name)
+                        {
                             g.mdd_param_confirmed.insert(mod_name.clone(), true);
                         }
                     } else {
@@ -1437,6 +1631,39 @@ impl ModuleManager {
                             if let Some(&sent_at) = g.mdd_param_sent_at.get(&mod_name) {
                                 if sent_at.elapsed() >= Duration::from_millis(300) {
                                     g.mdd_param_confirmed.insert(mod_name.clone(), false);
+                                }
+                            }
+                        } else if g.config.auto_send_params && !g.emergency_stopped {
+                            // 自動送信モードON時は個別MDDごとに再送信を判定し、他の稼働中MDDは止めない
+                            if !g.mdd_sending_single.contains(&mod_name) && count >= 3 {
+                                let grace_ok = g
+                                    .mdd_param_sent_at
+                                    .get(&mod_name)
+                                    .map(|t| t.elapsed() >= Duration::from_millis(1000))
+                                    .unwrap_or(true);
+                                let fail_cnt = g
+                                    .mdd_auto_send_fail_count
+                                    .get(&mod_name)
+                                    .copied()
+                                    .unwrap_or(0);
+                                let backoff_ms = if fail_cnt == 0 {
+                                    0u64
+                                } else {
+                                    (500u64 * (1u64 << (fail_cnt - 1))).min(3000)
+                                };
+                                let cooldown_ok = g
+                                    .mdd_auto_send_last_attempt
+                                    .get(&mod_name)
+                                    .map(|t| t.elapsed() >= Duration::from_millis(backoff_ms))
+                                    .unwrap_or(true);
+
+                                if grace_ok && cooldown_ok {
+                                    g.mdd_targets.insert(mod_name.clone(), [0.0; 4]);
+                                    g.mdd_param_confirmed.insert(mod_name.clone(), false);
+                                    g.mdd_sending_single.insert(mod_name.clone());
+                                    g.mdd_auto_send_last_attempt
+                                        .insert(mod_name.clone(), Instant::now());
+                                    auto_send_targets.push(mod_name.clone());
                                 }
                             }
                         } else {
@@ -1752,6 +1979,9 @@ impl ModuleManager {
         for ev in events_to_send {
             let _ = self.ws_tx.send(ev);
         }
+        for mod_name in auto_send_targets {
+            self.spawn_auto_send_single_mdd(mod_name);
+        }
     }
 
     fn spawn_control_loop(&self) {
@@ -1856,6 +2086,9 @@ impl ModuleManager {
                             };
                             match m.module_type.as_str() {
                                 "mdd" => {
+                                    if g.mdd_sending_single.contains(&m.name) {
+                                        continue;
+                                    }
                                     let targets =
                                         g.mdd_targets.get(&m.name).copied().unwrap_or([0.0; 4]);
                                     let any_non_zero = targets.iter().any(|&t| t.abs() > 0.001);
@@ -1955,6 +2188,7 @@ mod tests {
         let tmp_cfg = std::env::temp_dir().join("altair_test_robomas_cfg.json");
         let cfg = ModulesConfigFile {
             control_rate_hz: 100,
+            auto_send_params: false,
             modules: vec![
                 ModuleConfig {
                     name: "RM1".to_string(),
@@ -2040,6 +2274,213 @@ mod tests {
                 && data[3] == 0xE8
         });
         assert!(matched.is_some(), "captured frames: {:?}", captured);
+    }
+
+    fn make_test_mdd_config(auto_send: bool, modules: Vec<(&str, &str, f64, u8)>) -> ModulesConfigFile {
+        ModulesConfigFile {
+            control_rate_hz: 100,
+            auto_send_params: auto_send,
+            modules: modules
+                .into_iter()
+                .map(|(name, base_id, p, mode)| {
+                    let mut params = HashMap::new();
+                    for i in 1..=4 {
+                        params.insert(
+                            format!("m{}", i),
+                            MotorParam {
+                                p,
+                                i: 0.0,
+                                d: 0.0,
+                                diameter: 100.0,
+                                direction: 1,
+                                mode,
+                            },
+                        );
+                    }
+                    ModuleConfig {
+                        name: name.to_string(),
+                        module_type: "mdd".to_string(),
+                        base_id: base_id.to_string(),
+                        can_channel: Some("can1".to_string()),
+                        description: String::new(),
+                        parameters: Some(params),
+                        robomas: None,
+                        robostride: None,
+                        vesc: None,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn send_mdd_status(mm: &ModuleManager, base_id: u32, status: u8) {
+        mm.handle_can_rx(&CanFrameEvent {
+            direction: "RX".to_string(),
+            channel: "can1".to_string(),
+            id: base_id + 0x30,
+            is_extended: false,
+            dlc: 8,
+            data: vec![0, 0, 0, 0, 0, status, 0, 0],
+        });
+    }
+
+    #[test]
+    fn test_mdd_auto_send_on_initial_boot() {
+        let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_boot.json");
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 12.5, 1)]);
+        std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_frames.clone();
+        let (ws_tx, _) = broadcast::channel(32);
+        let mm = ModuleManager::new(
+            tmp_cfg.clone(),
+            Arc::new(move |id, data, _, _| {
+                sent_clone.lock().unwrap().push((id, data.to_vec()));
+            }),
+            ws_tx,
+        );
+
+        // 初回接続時の status=0 を3回受信すると自動送信が発火する
+        for _ in 0..3 {
+            send_mdd_status(&mm, 0x200, 0);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        // 起動応答 status=1 を返す
+        send_mdd_status(&mm, 0x200, 1);
+        std::thread::sleep(Duration::from_millis(80));
+
+        let captured = sent_frames.lock().unwrap().clone();
+        let is_running = mm.inner.lock().unwrap().is_running;
+        let _ = std::fs::remove_file(&tmp_cfg);
+
+        assert!(captured.iter().any(|(id, _)| *id == 0x200), "PIDフレーム未送信: {:?}", captured);
+        assert!(captured.iter().any(|(id, _)| *id == 0x203), "M4 PIDフレーム未送信: {:?}", captured);
+        assert!(captured.iter().any(|(id, d)| *id == 0x210 && d == &vec![1, 1, 1, 1]), "モードフレーム不一致: {:?}", captured);
+        assert!(captured.iter().any(|(id, _)| *id == 0x220), "初期目標値0フレーム未送信: {:?}", captured);
+        assert!(is_running, "status=1受信後にis_runningになっていない");
+    }
+
+    #[test]
+    fn test_mdd_auto_send_uses_updated_gui_params_on_reset() {
+        let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_updated.json");
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 5.0, 0)]);
+        std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_frames.clone();
+        let (ws_tx, _) = broadcast::channel(32);
+        let mm = ModuleManager::new(
+            tmp_cfg.clone(),
+            Arc::new(move |id, data, _, _| {
+                sent_clone.lock().unwrap().push((id, data.to_vec()));
+            }),
+            ws_tx,
+        );
+
+        // 稼働中状態を模擬
+        send_mdd_status(&mm, 0x200, 1);
+        // GUIでPゲインを 8.5、モードを 2 に更新
+        let updated = make_test_mdd_config(true, vec![("MDD1", "0x200", 8.5, 2)]);
+        mm.update_config(updated).unwrap();
+        sent_frames.lock().unwrap().clear();
+
+        // リセット検知 (status=0 を3回)
+        for _ in 0..3 {
+            send_mdd_status(&mm, 0x200, 0);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        send_mdd_status(&mm, 0x200, 1);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let captured = sent_frames.lock().unwrap().clone();
+        let _ = std::fs::remove_file(&tmp_cfg);
+
+        // P=8.5 * 1000 = 8500
+        let expected_p = (8500i16).to_le_bytes();
+        let pid_ok = captured.iter().any(|(id, d)| *id == 0x200 && d.len() == 8 && d[0] == expected_p[0] && d[1] == expected_p[1]);
+        let mode_ok = captured.iter().any(|(id, d)| *id == 0x210 && d == &vec![2, 2, 2, 2]);
+        assert!(pid_ok, "更新後のPゲインが再送信されていない: {:?}", captured);
+        assert!(mode_ok, "更新後のモードが再送信されていない: {:?}", captured);
+    }
+
+    #[test]
+    fn test_mdd_auto_send_isolates_single_reset_in_multi_mdd() {
+        let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_multi.json");
+        let cfg = make_test_mdd_config(
+            true,
+            vec![("MDD1", "0x200", 5.0, 0), ("MDD2", "0x300", 7.0, 1)],
+        );
+        std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_frames.clone();
+        let (ws_tx, _) = broadcast::channel(32);
+        let mm = ModuleManager::new(
+            tmp_cfg.clone(),
+            Arc::new(move |id, data, _, _| {
+                sent_clone.lock().unwrap().push((id, data.to_vec()));
+            }),
+            ws_tx,
+        );
+
+        {
+            let mut g = mm.inner.lock().unwrap();
+            g.is_running = true;
+            g.mdd_param_confirmed.insert("MDD1".to_string(), true);
+            g.mdd_param_confirmed.insert("MDD2".to_string(), true);
+        }
+        send_mdd_status(&mm, 0x200, 1);
+        send_mdd_status(&mm, 0x300, 1);
+        sent_frames.lock().unwrap().clear();
+
+        // MDD2のみリセット
+        for _ in 0..3 {
+            send_mdd_status(&mm, 0x300, 0);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        let is_running_during = mm.inner.lock().unwrap().is_running;
+        send_mdd_status(&mm, 0x300, 1);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let captured = sent_frames.lock().unwrap().clone();
+        let _ = std::fs::remove_file(&tmp_cfg);
+
+        assert!(is_running_during, "1台リセット時に他MDDの制御フラグが落ちている");
+        assert!(captured.iter().any(|(id, _)| *id == 0x300), "MDD2への再送信が行われていない");
+        assert!(captured.iter().any(|(id, _)| *id == 0x310), "MDD2のモードフレームが送信されていない");
+        assert!(!captured.iter().any(|(id, _)| *id == 0x200 || *id == 0x210), "正常なMDD1へ不要な再送信が行われた");
+    }
+
+    #[test]
+    fn test_mdd_auto_send_blocked_during_emergency_stop() {
+        let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_estop.json");
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 5.0, 0)]);
+        std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_frames.clone();
+        let (ws_tx, _) = broadcast::channel(32);
+        let mm = ModuleManager::new(
+            tmp_cfg.clone(),
+            Arc::new(move |id, data, _, _| {
+                sent_clone.lock().unwrap().push((id, data.to_vec()));
+            }),
+            ws_tx,
+        );
+
+        mm.emergency_stop_all();
+        sent_frames.lock().unwrap().clear();
+
+        for _ in 0..5 {
+            send_mdd_status(&mm, 0x200, 0);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+
+        let captured = sent_frames.lock().unwrap().clone();
+        let _ = std::fs::remove_file(&tmp_cfg);
+
+        assert!(!captured.iter().any(|(id, _)| *id == 0x200 || *id == 0x210), "非常停止中に自動送信が発火した: {:?}", captured);
     }
 }
 

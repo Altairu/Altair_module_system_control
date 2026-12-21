@@ -270,6 +270,8 @@ pub struct ModulesConfigFile {
     #[serde(default = "default_control_rate_hz")]
     pub control_rate_hz: u32,
     #[serde(default)]
+    pub auto_send_params: bool,
+    #[serde(default)]
     pub modules: Vec<ModuleConfig>,
 }
 
@@ -277,6 +279,7 @@ impl Default for ModulesConfigFile {
     fn default() -> Self {
         Self {
             control_rate_hz: 100,
+            auto_send_params: false,
             modules: Vec::new(),
         }
     }
