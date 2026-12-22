@@ -5333,6 +5333,203 @@ document.addEventListener("DOMContentLoaded", () => {
     return [code, getAtomicOrder()];
   });
 
+  // --- 追加: コントローラー拡張・MDD補助・クランプ・シーケンス/タイマー ---
+  const _extBtnOpts = [
+    ["× / A (0)", "0"], ["◯ / B (1)", "1"], ["□ / X (2)", "2"], ["△ / Y (3)", "3"],
+    ["L1 (4)", "4"], ["R1 (5)", "5"], ["L2 (6)", "6"], ["R2 (7)", "7"],
+    ["Share (8)", "8"], ["Options (9)", "9"], ["L3 (10)", "10"], ["R3 (11)", "11"],
+    ["↑ (12)", "12"], ["↓ (13)", "13"], ["← (14)", "14"], ["→ (15)", "15"]
+  ];
+  const _extAxisOpts = [["左X (0)", "0"], ["左Y (1)", "1"], ["右X (2)", "2"], ["右Y (3)", "3"]];
+
+  Blockly.Blocks['gamepad_button_count'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("ボタン押下回数")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BUTTON")
+        .appendField("循環上限(0=無制限)")
+        .appendField(new Blockly.FieldNumber(0, 0, 100, 1), "MOD");
+      this.setOutput(true, "Number");
+      this.setColour(290);
+      this.setTooltip("指定ボタンが押された回数を返します。循環上限>0で剰余(0..上限-1)を返します。");
+    }
+  };
+  Blockly.Blocks['gamepad_button_count_reset'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("ボタン押下回数リセット")
+        .appendField(new Blockly.FieldDropdown([["全ボタン", "-1"], ..._extBtnOpts]), "BUTTON");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(290);
+      this.setTooltip("指定ボタンまたは全ボタンの押下回数を0にリセットします。");
+    }
+  };
+  Blockly.Blocks['gamepad_button_toggle'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("ボタントグル状態(ON/OFF)")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BUTTON");
+      this.setOutput(true, "Boolean");
+      this.setColour(290);
+      this.setTooltip("指定ボタンを押すたびにTrue/Falseが切り替わります。");
+    }
+  };
+  Blockly.Blocks['gamepad_button_released'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("ボタンを離した瞬間")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BUTTON");
+      this.setOutput(true, "Boolean");
+      this.setColour(290);
+    }
+  };
+  Blockly.Blocks['gamepad_button_held'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("ボタン長押し")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BUTTON")
+        .appendField(new Blockly.FieldNumber(1.0, 0.1, 60.0, 0.1), "SEC")
+        .appendField("秒以上");
+      this.setOutput(true, "Boolean");
+      this.setColour(290);
+    }
+  };
+  Blockly.Blocks['gamepad_button_combo'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("同時押し")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BTN_A")
+        .appendField("+")
+        .appendField(new Blockly.FieldDropdown(_extBtnOpts), "BTN_B");
+      this.setOutput(true, "Boolean");
+      this.setColour(290);
+    }
+  };
+  Blockly.Blocks['gamepad_axis_curved'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("スティック補正")
+        .appendField(new Blockly.FieldDropdown(_extAxisOpts), "AXIS")
+        .appendField("不感帯")
+        .appendField(new Blockly.FieldNumber(0.1, 0.0, 0.9, 0.05), "DEADBAND")
+        .appendField("指数")
+        .appendField(new Blockly.FieldNumber(2.0, 0.5, 4.0, 0.1), "EXP")
+        .appendField("倍率")
+        .appendField(new Blockly.FieldNumber(1.0, -10000, 10000, 0.1), "SCALE");
+      this.setOutput(true, "Number");
+      this.setColour(290);
+    }
+  };
+  Blockly.Blocks['mdd_sw_pressed'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("MDD SW押された瞬間")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('mdd')), "NAME")
+        .appendField(new Blockly.FieldDropdown([["SW1", "0"], ["SW2", "1"], ["SW3", "2"], ["SW4", "3"]]), "SW");
+      this.setOutput(true, "Boolean");
+      this.setColour(80);
+    }
+  };
+  Blockly.Blocks['mdd_angle_reached'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("MDD 角度到達")
+        .appendField(new Blockly.FieldDropdown(getModuleOptionsDropdown('mdd')), "NAME")
+        .appendField(new Blockly.FieldDropdown([["M1", "0"], ["M2", "1"], ["M3", "2"], ["M4", "3"]]), "CH")
+        .appendField("許容誤差±")
+        .appendField(new Blockly.FieldNumber(5.0, 0.1, 360.0, 0.5), "TOL")
+        .appendField("deg");
+      this.appendValueInput("TARGET").setCheck("Number").appendField("目標角");
+      this.setInputsInline(true);
+      this.setOutput(true, "Boolean");
+      this.setColour(80);
+    }
+  };
+  Blockly.Blocks['math_clamp'] = {
+    init: function () {
+      this.appendValueInput("VAL").setCheck("Number").appendField("範囲制限 値");
+      this.appendValueInput("MIN").setCheck("Number").appendField("最小");
+      this.appendValueInput("MAX").setCheck("Number").appendField("最大");
+      this.setInputsInline(true);
+      this.setOutput(true, "Number");
+      this.setColour(230);
+    }
+  };
+  Blockly.Blocks['state_get'] = {
+    init: function () {
+      this.appendDummyInput().appendField("現在の状態 (state)");
+      this.setOutput(true, "String");
+      this.setColour(260);
+    }
+  };
+  Blockly.Blocks['state_set'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("状態を変更 ->")
+        .appendField(new Blockly.FieldTextInput("RUN"), "STATE");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(260);
+    }
+  };
+  Blockly.Blocks['state_elapsed'] = {
+    init: function () {
+      this.appendDummyInput().appendField("今の状態での経過秒数");
+      this.setOutput(true, "Number");
+      this.setColour(260);
+    }
+  };
+  Blockly.Blocks['timer_start'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("タイマー開始/リセット")
+        .appendField(new Blockly.FieldTextInput("t1"), "NAME");
+      this.setPreviousStatement(true, null);
+      this.setNextStatement(true, null);
+      this.setColour(260);
+    }
+  };
+  Blockly.Blocks['timer_elapsed'] = {
+    init: function () {
+      this.appendDummyInput()
+        .appendField("タイマー")
+        .appendField(new Blockly.FieldTextInput("t1"), "NAME")
+        .appendField("が")
+        .appendField(new Blockly.FieldNumber(1.0, 0.0, 3600.0, 0.1), "SEC")
+        .appendField("秒以上経過");
+      this.setOutput(true, "Boolean");
+      this.setColour(260);
+    }
+  };
+
+  registerGenerator('gamepad_button_count', (b) => [`self.gamepad.get_press_count(${b.getFieldValue('BUTTON')}, ${b.getFieldValue('MOD')})`, getAtomicOrder()]);
+  registerGenerator('gamepad_button_count_reset', (b) => `self.gamepad.reset_press_count(${b.getFieldValue('BUTTON')})\n`);
+  registerGenerator('gamepad_button_toggle', (b) => [`self.gamepad.get_toggle(${b.getFieldValue('BUTTON')})`, getAtomicOrder()]);
+  registerGenerator('gamepad_button_released', (b) => [`self.gamepad.was_released(${b.getFieldValue('BUTTON')}, ${JSON.stringify(b.id)})`, getAtomicOrder()]);
+  registerGenerator('gamepad_button_held', (b) => [`self.gamepad.is_held(${b.getFieldValue('BUTTON')}, ${b.getFieldValue('SEC')})`, getAtomicOrder()]);
+  registerGenerator('gamepad_button_combo', (b) => [`self.gamepad.is_combo(${b.getFieldValue('BTN_A')}, ${b.getFieldValue('BTN_B')})`, getAtomicOrder()]);
+  registerGenerator('gamepad_axis_curved', (b) => [`self.gamepad.get_axis_curved(${b.getFieldValue('AXIS')}, ${b.getFieldValue('DEADBAND')}, ${b.getFieldValue('EXP')}, ${b.getFieldValue('SCALE')})`, getAtomicOrder()]);
+  registerGenerator('mdd_sw_pressed', (b) => [`self.mdd_sw_was_pressed("${b.getFieldValue('NAME')}", ${b.getFieldValue('SW')}, ${JSON.stringify(b.id)})`, getAtomicOrder()]);
+  registerGenerator('mdd_angle_reached', (b, g) => {
+    const gen = g || pyGen;
+    const t = gen.valueToCode(b, 'TARGET', getAtomicOrder()) || '0.0';
+    return [`self.mdd_angle_reached("${b.getFieldValue('NAME')}", ${b.getFieldValue('CH')}, ${t}, ${b.getFieldValue('TOL')})`, getAtomicOrder()];
+  });
+  registerGenerator('math_clamp', (b, g) => {
+    const gen = g || pyGen;
+    const ord = getAtomicOrder();
+    const v = gen.valueToCode(b, 'VAL', ord) || '0';
+    const mn = gen.valueToCode(b, 'MIN', ord) || '-99';
+    const mx = gen.valueToCode(b, 'MAX', ord) || '99';
+    return [`max(${mn}, min(${mx}, ${v}))`, ord];
+  });
+  registerGenerator('state_get', () => ['self.state', getAtomicOrder()]);
+  registerGenerator('state_set', (b) => `self.set_state(${JSON.stringify(b.getFieldValue('STATE'))})\n`);
+  registerGenerator('state_elapsed', () => ['self.elapsed_in_state()', getAtomicOrder()]);
+  registerGenerator('timer_start', (b) => `self.start_timer(${JSON.stringify(b.getFieldValue('NAME'))})\n`);
+  registerGenerator('timer_elapsed', (b) => [`self.timer_elapsed(${JSON.stringify(b.getFieldValue('NAME'))}, ${b.getFieldValue('SEC')})`, getAtomicOrder()]);
+
   registerGenerator('gamepad_axis', function (block, generator) {
     const axisIdx = block.getFieldValue('AXIS');
     const code = `self.gamepad.get_axis(${axisIdx})`;
@@ -5823,18 +6020,36 @@ if __name__ == '__main__':
       <category name="計算・数値 (Math)" colour="230">
         <block type="math_number"></block>
         <block type="math_arithmetic"></block>
+        <block type="math_clamp">
+          <value name="MIN"><block type="math_number"><field name="NUM">-99</field></block></value>
+          <value name="MAX"><block type="math_number"><field name="NUM">99</field></block></value>
+        </block>
       </category>
       <category name="テキスト" colour="160">
         <block type="text"></block>
       </category>
       <category name="変数" custom="VARIABLE" colour="330"></category>
+      <category name="シーケンス / タイマー" colour="260">
+        <block type="state_get"></block>
+        <block type="state_set"></block>
+        <block type="state_elapsed"></block>
+        <block type="timer_start"></block>
+        <block type="timer_elapsed"></block>
+      </category>
       <category name="コントローラー" colour="290">
         <block type="gamepad_button"></block>
         <block type="gamepad_button_pressed"></block>
+        <block type="gamepad_button_released"></block>
+        <block type="gamepad_button_held"></block>
+        <block type="gamepad_button_combo"></block>
+        <block type="gamepad_button_count"></block>
+        <block type="gamepad_button_count_reset"></block>
+        <block type="gamepad_button_toggle"></block>
         <block type="gamepad_axis"></block>
         <block type="gamepad_axis_scaled">
           <field name="SCALE">1000</field>
         </block>
+        <block type="gamepad_axis_curved"></block>
       </category>
       <category name="MDDモータ" colour="230">
         <block type="mdd_move">
@@ -5890,8 +6105,12 @@ if __name__ == '__main__':
       </category>
       <category name="MDDセンサー値" colour="80">
         <block type="mdd_sw_val"></block>
+        <block type="mdd_sw_pressed"></block>
         <block type="mdd_enc_deg_val"></block>
         <block type="mdd_enc_rps_val"></block>
+        <block type="mdd_angle_reached">
+          <value name="TARGET"><block type="math_number"><field name="NUM">0</field></block></value>
+        </block>
       </category>
       <category name="サーボ" colour="60">
         <block type="servo_move">

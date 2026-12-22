@@ -7,6 +7,7 @@ import struct
 import sys
 import threading
 import time
+from typing import Optional
 from urllib.parse import urlparse
 import rclpy
 
@@ -273,6 +274,26 @@ class GamepadState:
         self.buttons = [False] * 16
         self.last_updated = 0.0
         self._button_previous_by_reader = {}
+        self._button_release_prev_by_reader = {}
+        self._prev_buttons_for_count = []
+        self._press_counts = {}
+        self._button_pressed_at = {}
+
+    def update(self, axes, buttons):
+        """軸とボタンの最新状態を反映し、押下回数と長押し開始時刻を更新する"""
+        self.axes = [float(a) for a in axes]
+        new_buttons = [bool(b) for b in buttons]
+        now = time.monotonic()
+        for i, cur in enumerate(new_buttons):
+            prev = self._prev_buttons_for_count[i] if i < len(self._prev_buttons_for_count) else False
+            if cur and not prev:
+                self._press_counts[i] = self._press_counts.get(i, 0) + 1
+                self._button_pressed_at[i] = now
+            elif not cur:
+                self._button_pressed_at.pop(i, None)
+        self._prev_buttons_for_count = new_buttons
+        self.buttons = new_buttons
+        self.last_updated = now
 
     def get_button(self, index):
         # コントローラー切断や通信途絶時に最後の押下状態が残り続けないようにする
@@ -283,12 +304,47 @@ class GamepadState:
             return bool(buttons[index])
         return False
 
-    def was_pressed(self, index, reader_id):
+    def was_pressed(self, index, reader_id="default"):
         current = self.get_button(index)
         key = (reader_id, index)
         previous = self._button_previous_by_reader.get(key)
         self._button_previous_by_reader[key] = current
         return previous is not None and current and not previous
+
+    def was_released(self, index, reader_id="default"):
+        current = self.get_button(index)
+        key = (reader_id, index)
+        previous = self._button_release_prev_by_reader.get(key)
+        self._button_release_prev_by_reader[key] = current
+        return previous is not None and (not current) and previous
+
+    def is_held(self, index, duration_sec: float) -> bool:
+        if not self.get_button(index):
+            return False
+        pressed_at = self._button_pressed_at.get(index)
+        if pressed_at is None:
+            return False
+        return (time.monotonic() - pressed_at) >= float(duration_sec)
+
+    def is_combo(self, index_a, index_b) -> bool:
+        return self.get_button(index_a) and self.get_button(index_b)
+
+    def get_press_count(self, index, modulo: int = 0) -> int:
+        cnt = self._press_counts.get(int(index), 0)
+        mod = int(modulo)
+        if mod > 0:
+            return cnt % mod
+        return cnt
+
+    def reset_press_count(self, index: int = -1, value: int = 0):
+        idx = int(index)
+        if idx < 0:
+            self._press_counts.clear()
+        else:
+            self._press_counts[idx] = int(value)
+
+    def get_toggle(self, index) -> bool:
+        return self.get_press_count(index, 2) == 1
 
     def get_axis(self, index):
         # 途絶時に最後のスティック値が残るとロボットが走り続けるため 0.0 を返す
@@ -298,6 +354,16 @@ class GamepadState:
         if 0 <= index < len(axes):
             return float(axes[index])
         return 0.0
+
+    def get_axis_curved(self, index, deadband: float = 0.1, exponent: float = 2.0, scale: float = 1.0) -> float:
+        v = self.get_axis(index)
+        db = max(0.0, min(0.95, float(deadband)))
+        av = abs(v)
+        if av < db:
+            return 0.0
+        norm = (av - db) / (1.0 - db)
+        curved = (norm ** float(exponent)) * float(scale)
+        return curved if v >= 0.0 else -curved
 
     def is_connected(self, timeout=1.0):
         return (time.monotonic() - self.last_updated) < timeout
@@ -962,8 +1028,7 @@ class AltairBehavior:
             msg = json.loads(text)
             mtype = msg.get("type")
             if mtype in ("gamepad_state", "gamepad_input"):
-                self.gamepad.axes = msg.get("axes", [])
-                self.gamepad.buttons = msg.get("buttons", [])
+                self.gamepad.update(msg.get("axes", []), msg.get("buttons", []))
                 self.gamepad.last_updated = time.monotonic()
                 if hasattr(self, "_gamepad_callback"):
                     try:
@@ -1072,6 +1137,51 @@ class AltairBehavior:
                 except Exception:
                     pass
         return {"modules": []}
+
+    def set_state(self, new_state: str):
+        cur = getattr(self, "state", "INIT")
+        if cur != new_state:
+            self.state = new_state
+            self._state_entered_at = time.monotonic()
+
+    def elapsed_in_state(self) -> float:
+        entered = getattr(self, "_state_entered_at", time.monotonic())
+        return time.monotonic() - entered
+
+    def start_timer(self, name: str):
+        if not hasattr(self, "_named_timers"):
+            self._named_timers = {}
+        self._named_timers[str(name)] = time.monotonic()
+
+    def get_timer(self, name: str) -> float:
+        timers = getattr(self, "_named_timers", {})
+        t = timers.get(str(name))
+        return (time.monotonic() - t) if t is not None else 0.0
+
+    def timer_elapsed(self, name: str, sec: float) -> bool:
+        timers = getattr(self, "_named_timers", {})
+        t = timers.get(str(name))
+        if t is None:
+            return False
+        return (time.monotonic() - t) >= float(sec)
+
+    def mdd_sw_was_pressed(self, mdd_name: str, sw_index: int, reader_id: str = "default") -> bool:
+        if not hasattr(self, "_mdd_sw_prev"):
+            self._mdd_sw_prev = {}
+        mod = self.get_module(mdd_name)
+        fb = mod.get_feedback()
+        cur = bool(fb.limit_switches[sw_index]) if 0 <= sw_index < len(fb.limit_switches) else False
+        key = (reader_id, mdd_name, sw_index)
+        prev = self._mdd_sw_prev.get(key)
+        self._mdd_sw_prev[key] = cur
+        return prev is not None and cur and not prev
+
+    def mdd_angle_reached(self, mdd_name: str, ch_index: int, target_deg: float, tolerance_deg: float = 5.0) -> bool:
+        mod = self.get_module(mdd_name)
+        fb = mod.get_feedback()
+        if 0 <= ch_index < len(fb.angles):
+            return abs(float(fb.angles[ch_index]) - float(target_deg)) <= abs(float(tolerance_deg))
+        return False
 
     def get_module(self, name):
         if name in self._module_clients:
