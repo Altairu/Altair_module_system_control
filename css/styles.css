@@ -95,16 +95,6 @@ body {
   min-height: 100vh;
 }
 
-/* モバイル表示時のレスポンシブブレークポイント */
-@media (max-width: 992px) {
-  .app-container {
-    grid-template-columns: 1fr;
-  }
-  .sidebar {
-    display: none !important;
-  }
-}
-
 /* --- 4. サイドバー / ナビゲーション --- */
 .sidebar {
   background: var(--bg-sidebar);
@@ -116,6 +106,75 @@ body {
   position: sticky;
   top: 0;
   z-index: 10;
+}
+
+.btn-mobile-menu {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 999;
+}
+
+.sidebar-backdrop.open {
+  display: block;
+}
+
+@media (max-width: 992px) {
+  .app-container {
+    grid-template-columns: 1fr;
+  }
+  .btn-mobile-menu {
+    display: inline-flex;
+  }
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 260px;
+    max-width: 82vw;
+    height: 100vh;
+    z-index: 1000;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+  }
+  .sidebar.open {
+    transform: translateX(0);
+  }
+}
+
+.header-title .subtitle {
+  white-space: nowrap;
+}
+
+#btn-save-profile {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#can-test-bytes {
+  min-width: 240px;
+  flex: 1 1 240px;
+}
+
+#view-automation {
+  overflow-x: hidden;
 }
 
 .sidebar-logo {

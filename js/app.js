@@ -7318,6 +7318,30 @@ if __name__ == '__main__':
   updateScopeLegend();
   updateScopeStatCardsVisibility();
 
+  // 狭幅表示用サイドバードロワー制御
+  const btnMobileMenu = document.getElementById("btn-mobile-menu");
+  const sidebarEl = document.querySelector(".sidebar");
+  const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+  function closeMobileSidebar() {
+    if (sidebarEl) sidebarEl.classList.remove("open");
+    if (sidebarBackdrop) sidebarBackdrop.classList.remove("open");
+  }
+  if (btnMobileMenu && sidebarEl && sidebarBackdrop) {
+    btnMobileMenu.addEventListener("click", () => {
+      sidebarEl.classList.toggle("open");
+      sidebarBackdrop.classList.toggle("open");
+    });
+    sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+    document.querySelectorAll(".sidebar-menu .menu-item").forEach(item => {
+      item.addEventListener("click", closeMobileSidebar);
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 992) {
+        closeMobileSidebar();
+      }
+    });
+  }
+
   // 描画ループ起動
   requestAnimationFrame(renderScopeCanvas);
 });

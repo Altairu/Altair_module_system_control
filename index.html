@@ -81,6 +81,9 @@
       </div>
     </aside>
 
+    <!-- 狭幅表示用サイドバー背景 -->
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
     <!-- メインコンテンツエリア -->
     <main class="main-content">
 
@@ -88,6 +91,9 @@
       <header class="main-header">
         <div class="header-title">
           <div style="display: flex; align-items: center; gap: 10px;">
+            <button type="button" class="btn-mobile-menu" id="btn-mobile-menu" aria-label="メニューを開く">
+              <i class="fa-solid fa-bars"></i>
+            </button>
             <h1 id="page-title">Dashboard</h1>
             <span class="app-version-pill" id="lbl-app-version">__APP_VERSION__</span>
           </div>
