@@ -103,7 +103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         var changed = false
                         for (mdd in mdds) {
                             val prev = map[mdd.name] ?: MddFeedbackState()
-                            val updated = controller.applyMddFeedback(prev, mdd.parsedBaseId(), frame)
+                            val updated = controller.applyMddFeedback(prev, mdd.parsedMddNodeId(), frame)
                             if (updated != null) {
                                 map[mdd.name] = updated
                                 changed = true
@@ -232,6 +232,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMddTargets(module: ModuleEntry, targets: List<Double>) {
         controller.sendMddTargets(module, targets)
+    }
+
+    fun sendMddCommand(module: ModuleEntry, cmdType: Int, chMask: Int, presetDeg: Float = 0f) {
+        controller.sendMddCommand(module, cmdType, chMask, presetDeg)
     }
 
     fun sendServoAngles(module: ModuleEntry, angles: List<Int>) {

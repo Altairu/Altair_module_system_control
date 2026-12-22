@@ -245,7 +245,7 @@ private fun ModuleEditDialog(
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var type by remember { mutableStateOf(initial?.type ?: "mdd") }
-    var baseId by remember { mutableStateOf(initial?.baseId ?: "0x200") }
+    var baseId by remember { mutableStateOf(initial?.baseId ?: "1") }
     var description by remember { mutableStateOf(initial?.description ?: "") }
 
     AlertDialog(

@@ -89,7 +89,7 @@ cargo build --release
 ### モジュールの追加と CAN チャンネル設定
 
 * Dashboard 画面で Add Module を押すと、種別ごとに次の初期値が入力されます。
-  * MDD: 名前 `MDD1` / Base CAN ID `0x200`
+  * MDD: 名前 `MDD1` / Node ID `1` (`0x1E01xxxx` / 29bit 拡張 ID / float)
   * Servo: 名前 `Servo1` / Base CAN ID `0x100`
   * Solenoid Valve: 名前 `SV1` / Base CAN ID `0x300`
   * RoboMaster: 名前 `RM1` / モーター ID `1`
@@ -118,7 +118,7 @@ cargo build --release
 
 ## モバイル版 (Android アプリ / Beta)
 
-`Altair_module_system_control_mobile` ディレクトリに、Android 8.0 以上向けのネイティブアプリ (`v0.1.6-beta`) を収録しています。バージョンは PC 版とは別に管理されています。
+`Altair_module_system_control_mobile` ディレクトリに、Android 8.0 以上向けのネイティブアプリ (`v0.2.0-beta`) を収録しています。バージョンは PC 版 (`v3.0.0`) とは別に管理されています。
 
 * Wi-Fi ルーター経由、および USB Type-C イーサネットアダプター経由での CAN to イーサネット接続に対応しています（インターネット非接続のローカルネットワークでもモバイルデータ通信へ切り替わらないよう対象インターフェースへソケットを明示バインドします）。
 * リアルタイム CAN バスモニター（ID / チャンネルフィルタ、任意フレーム単発送信）を備えています。

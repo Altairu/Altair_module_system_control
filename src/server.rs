@@ -282,9 +282,22 @@ pub async fn start_altair_server(bind_ip: std::net::IpAddr, port: u16) -> Result
             if mode == "usb" {
                 usb_for_ext.send_extended_frame(ext_id, data);
             } else {
-                eth_for_ext.send_extended_frame(ext_id, data, "");
+                eth_for_ext.send_extended_frame(ext_id, data, "", false);
             }
         }));
+        let usb_for_ext_ex = usb_bridge.clone();
+        let eth_for_ext_ex = eth_bridge.clone();
+        let mode_for_ext_ex = active_mode.clone();
+        module_manager.set_ext_can_ex_sender(Arc::new(
+            move |ext_id: u32, data: &[u8], ch: &str, is_config: bool| {
+                let mode = mode_for_ext_ex.lock().unwrap().clone();
+                if mode == "usb" {
+                    usb_for_ext_ex.send_extended_frame(ext_id, data);
+                } else {
+                    eth_for_ext_ex.send_extended_frame(ext_id, data, ch, is_config);
+                }
+            },
+        ));
     }
     let behavior_runner = BehaviorRunner::new(
         project_root.clone(),
@@ -1503,6 +1516,38 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, filter: String) {
                                 arr.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
                             mm.set_mdd_command(name, &targets);
                         }
+                    }
+                    "mdd_control_cmd" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let cmd_type = val.get("cmd_type").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+                        let ch_mask = val.get("ch_mask").and_then(|v| v.as_u64()).unwrap_or(0x0F) as u8;
+                        let preset_deg = val.get("preset_deg").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let _ = mm.send_mdd_command(name, cmd_type, ch_mask, preset_deg);
+                    }
+                    "mdd_set_mode" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let enable = val.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+                        if let Some(arr) = val.get("modes").and_then(|v| v.as_array()) {
+                            let mut modes = [0u8; 4];
+                            for i in 0..4 {
+                                modes[i] = arr.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+                            }
+                            let _ = mm.send_mdd_mode_single(name, modes, enable);
+                        }
+                    }
+                    "mdd_set_pid" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let ch = val.get("channel").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+                        let p = val.get("p").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let i = val.get("i").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let d = val.get("d").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let dir = val.get("direction").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                        let max_pwm = val.get("max_pwm").and_then(|v| v.as_u64()).unwrap_or(99) as u8;
+                        let _ = mm.send_mdd_pid_single(name, ch, p, i, d, dir, max_pwm);
+                    }
+                    "mdd_apply_params" => {
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let _ = mm.send_mdd_params_live(name);
                     }
                     "servo_cmd" => {
                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");

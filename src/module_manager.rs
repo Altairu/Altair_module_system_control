@@ -46,6 +46,106 @@ fn decode_int16_le(lo: u8, hi: u8) -> i16 {
     i16::from_le_bytes([lo, hi])
 }
 
+// --- MDD CAN プロトコル v2 定数・ヘルパー (29bit 拡張ID + float) ---
+pub const MDD_CAN_PREFIX: u32 = 0x1E;
+pub const MDD_NODE_ID_BROADCAST: u8 = 0xFF;
+
+pub const MDD_MSG_PARAM_PI: u8 = 0x01;
+pub const MDD_MSG_PARAM_D: u8 = 0x02;
+pub const MDD_MSG_MODE: u8 = 0x03;
+pub const MDD_MSG_COMMAND: u8 = 0x04;
+pub const MDD_MSG_TARGET: u8 = 0x10;
+pub const MDD_MSG_STATUS: u8 = 0x20;
+pub const MDD_MSG_DEG: u8 = 0x21;
+pub const MDD_MSG_RPS: u8 = 0x22;
+
+pub const MDD_CMD_ENC_RESET: u8 = 0x01;
+pub const MDD_CMD_PID_RESET: u8 = 0x02;
+pub const MDD_CMD_ALL_RESET: u8 = 0x03;
+pub const MDD_CMD_ESTOP: u8 = 0x04;
+
+pub fn mdd_can_id(node_id: u8, msg_type: u8, sub_id: u8) -> u32 {
+    (MDD_CAN_PREFIX << 24)
+        | ((node_id as u32) << 16)
+        | ((msg_type as u32) << 8)
+        | (sub_id as u32)
+}
+
+/// MDD の Node ID (1..=254) をパースする
+/// "1"〜"254" の10進、"0x01"〜"0xFE" の16進、"0x1E010000" 形式の拡張ID表記に対応
+pub fn parse_mdd_node_id(s: &str) -> Option<u8> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        let val = u32::from_str_radix(hex, 16).ok()?;
+        if (val >> 24) == MDD_CAN_PREFIX {
+            let nid = ((val >> 16) & 0xFF) as u8;
+            return if (1..=254).contains(&nid) {
+                Some(nid)
+            } else {
+                None
+            };
+        }
+        return if (1..=254).contains(&val) {
+            Some(val as u8)
+        } else {
+            None
+        };
+    }
+    let val = trimmed.parse::<u16>().ok()?;
+    if (1..=254).contains(&val) {
+        Some(val as u8)
+    } else {
+        None
+    }
+}
+
+fn encode_f32_le_pair(a: f64, b: f64) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&(a as f32).to_le_bytes());
+    out[4..8].copy_from_slice(&(b as f32).to_le_bytes());
+    out
+}
+
+fn decode_f32_le(bytes: &[u8]) -> f64 {
+    f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+}
+
+fn build_mdd_param_pi_payload(kp: f64, ki: f64) -> [u8; 8] {
+    encode_f32_le_pair(kp, ki)
+}
+
+fn build_mdd_param_d_payload(kd: f64, direction: i32, max_pwm: u8) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&(kd as f32).to_le_bytes());
+    out[4] = if direction < 0 { (-1i8) as u8 } else { 1u8 };
+    out[5] = max_pwm.min(99);
+    out
+}
+
+fn build_mdd_mode_payload(modes: [u8; 4], enable: bool) -> [u8; 8] {
+    [
+        modes[0].min(2),
+        modes[1].min(2),
+        modes[2].min(2),
+        modes[3].min(2),
+        if enable { 1 } else { 0 },
+        0,
+        0,
+        0,
+    ]
+}
+
+fn build_mdd_command_payload(cmd_type: u8, ch_mask: u8, preset_deg: f64) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0] = cmd_type;
+    out[1] = ch_mask & 0x0F;
+    out[2..6].copy_from_slice(&(preset_deg as f32).to_le_bytes());
+    out
+}
+
 pub fn parse_hex_id(s: &str) -> Option<u16> {
     let trimmed = s.trim();
     let hex_part = trimmed
@@ -570,6 +670,7 @@ pub struct ModuleManager {
     inner: Arc<Mutex<ManagerInner>>,
     send_can_fn: Arc<dyn Fn(u16, &[u8], &str, bool) + Send + Sync>,
     send_ext_can_fn: Arc<Mutex<Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>>>,
+    send_ext_can_ex_fn: Arc<Mutex<Option<Arc<dyn Fn(u32, &[u8], &str, bool) + Send + Sync>>>>,
     ws_tx: broadcast::Sender<WsEvent>,
 }
 
@@ -603,6 +704,7 @@ impl ModuleManager {
             })),
             send_can_fn,
             send_ext_can_fn: Arc::new(Mutex::new(None)),
+            send_ext_can_ex_fn: Arc::new(Mutex::new(None)),
             ws_tx,
         };
 
@@ -614,6 +716,139 @@ impl ModuleManager {
     /// 拡張29bit CANフレーム送信コールバックを設定する (VESC等)
     pub fn set_ext_can_sender(&self, f: Arc<dyn Fn(u32, &[u8]) + Send + Sync>) {
         *self.send_ext_can_fn.lock().unwrap() = Some(f);
+    }
+
+    /// チャンネル・設定フレームフラグ付きの拡張29bit CANフレーム送信コールバック (MDD v2 用)
+    pub fn set_ext_can_ex_sender(
+        &self,
+        f: Arc<dyn Fn(u32, &[u8], &str, bool) + Send + Sync>,
+    ) {
+        *self.send_ext_can_ex_fn.lock().unwrap() = Some(f);
+    }
+
+    fn send_mdd_ext(&self, ext_id: u32, data: &[u8], ch: &str, is_config: bool) {
+        let ex_opt = self.send_ext_can_ex_fn.lock().unwrap().clone();
+        if let Some(f) = ex_opt {
+            f(ext_id, data, ch, is_config);
+        } else if let Some(f) = self.send_ext_can_fn.lock().unwrap().clone() {
+            f(ext_id, data);
+        }
+    }
+
+    /// 指定MDDモジュールの1ch分のPID・方向・最大PWMを運転中に即時送信する
+    pub fn send_mdd_pid_single(
+        &self,
+        name: &str,
+        channel: u8,
+        p: f64,
+        i: f64,
+        d: f64,
+        direction: i32,
+        max_pwm: u8,
+    ) -> Result<(), String> {
+        if !(1..=4).contains(&channel) {
+            return Err("チャンネルは 1〜4 を指定してください。".to_string());
+        }
+        let sub = channel - 1;
+        let (node_id, ch) = {
+            let g = self.inner.lock().unwrap();
+            let m = g
+                .config
+                .modules
+                .iter()
+                .find(|m| m.name == name && m.module_type == "mdd")
+                .ok_or_else(|| format!("MDD モジュール '{}' が見つかりません。", name))?;
+            let nid = parse_mdd_node_id(&m.base_id)
+                .ok_or_else(|| format!("無効な MDD Node ID: {}", m.base_id))?;
+            (nid, resolve_module_channel(m).to_string())
+        };
+        let pi_payload = build_mdd_param_pi_payload(p, i);
+        let d_payload = build_mdd_param_d_payload(d, direction, max_pwm);
+        self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_PARAM_PI, sub), &pi_payload, &ch, true);
+        self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_PARAM_D, sub), &d_payload, &ch, true);
+        Ok(())
+    }
+
+    /// 指定MDDモジュールの4ch制御モードとenableを運転中に即時送信する
+    pub fn send_mdd_mode_single(
+        &self,
+        name: &str,
+        modes: [u8; 4],
+        enable: bool,
+    ) -> Result<(), String> {
+        let (node_id, ch) = {
+            let g = self.inner.lock().unwrap();
+            let m = g
+                .config
+                .modules
+                .iter()
+                .find(|m| m.name == name && m.module_type == "mdd")
+                .ok_or_else(|| format!("MDD モジュール '{}' が見つかりません。", name))?;
+            let nid = parse_mdd_node_id(&m.base_id)
+                .ok_or_else(|| format!("無効な MDD Node ID: {}", m.base_id))?;
+            (nid, resolve_module_channel(m).to_string())
+        };
+        let mode_payload = build_mdd_mode_payload(modes, enable);
+        self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_MODE, 0), &mode_payload, &ch, true);
+        Ok(())
+    }
+
+    /// 指定MDDモジュールの現在のconfigパラメータ全4chを運転中に即時送信する
+    pub fn send_mdd_params_live(&self, name: &str) -> Result<(), String> {
+        let (node_id, ch, params) = {
+            let g = self.inner.lock().unwrap();
+            let m = g
+                .config
+                .modules
+                .iter()
+                .find(|m| m.name == name && m.module_type == "mdd")
+                .ok_or_else(|| format!("MDD モジュール '{}' が見つかりません。", name))?;
+            let nid = parse_mdd_node_id(&m.base_id)
+                .ok_or_else(|| format!("無効な MDD Node ID: {}", m.base_id))?;
+            (
+                nid,
+                resolve_module_channel(m).to_string(),
+                m.parameters.clone().unwrap_or_default(),
+            )
+        };
+        let mut modes = [0u8; 4];
+        for idx in 0..4u8 {
+            let key = format!("m{}", idx + 1);
+            let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
+            let pi_payload = build_mdd_param_pi_payload(mp.p, mp.i);
+            let d_payload = build_mdd_param_d_payload(mp.d, mp.direction, mp.max_pwm);
+            self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_PARAM_PI, idx), &pi_payload, &ch, true);
+            self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_PARAM_D, idx), &d_payload, &ch, true);
+            modes[idx as usize] = mp.mode;
+        }
+        let mode_payload = build_mdd_mode_payload(modes, true);
+        self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_MODE, 0), &mode_payload, &ch, true);
+        Ok(())
+    }
+
+    /// 指定MDDモジュールへ制御コマンド (エンコーダリセット/PIDリセット/同時リセット/緊急停止) を送信する
+    pub fn send_mdd_command(
+        &self,
+        name: &str,
+        cmd_type: u8,
+        ch_mask: u8,
+        preset_deg: f64,
+    ) -> Result<(), String> {
+        let (node_id, ch) = {
+            let g = self.inner.lock().unwrap();
+            let m = g
+                .config
+                .modules
+                .iter()
+                .find(|m| m.name == name && m.module_type == "mdd")
+                .ok_or_else(|| format!("MDD モジュール '{}' が見つかりません。", name))?;
+            let nid = parse_mdd_node_id(&m.base_id)
+                .ok_or_else(|| format!("無効な MDD Node ID: {}", m.base_id))?;
+            (nid, resolve_module_channel(m).to_string())
+        };
+        let payload = build_mdd_command_payload(cmd_type, ch_mask, preset_deg);
+        self.send_mdd_ext(mdd_can_id(node_id, MDD_MSG_COMMAND, 0), &payload, &ch, true);
+        Ok(())
     }
 
     pub fn load_config_and_initialize(&self) {
@@ -773,17 +1008,12 @@ impl ModuleManager {
                 && !g.emergency_stopped
             {
                 if let Some(m) = g.config.modules.iter().find(|m| m.name == name && m.module_type == "mdd") {
-                    if let Some(base_id) = parse_hex_id(&m.base_id) {
+                    parse_mdd_node_id(&m.base_id).map(|nid| {
                         let ch = resolve_module_channel(m).to_string();
-                        let mut payload = Vec::with_capacity(8);
-                        for t in arr {
-                            let scaled = (t * 10.0).trunc();
-                            payload.extend_from_slice(&encode_int16_le(scaled));
-                        }
-                        Some((base_id + 0x20, payload, ch))
-                    } else {
-                        None
-                    }
+                        let p01 = encode_f32_le_pair(arr[0], arr[1]);
+                        let p23 = encode_f32_le_pair(arr[2], arr[3]);
+                        (nid, p01, p23, ch)
+                    })
                 } else {
                     None
                 }
@@ -792,9 +1022,10 @@ impl ModuleManager {
             }
         };
 
-        // コマンド受信時に即時CAN送信を行うことで、定期ループ（10ms）待ちの遅延を完全に排除
-        if let Some((can_id, payload, ch)) = frame_opt {
-            (self.send_can_fn)(can_id, &payload, &ch, false);
+        // コマンド受信時に即時CAN送信を行うことで、定期ループ待ちの遅延を完全に排除
+        if let Some((nid, p01, p23, ch)) = frame_opt {
+            self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 0), &p01, &ch, false);
+            self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 1), &p23, &ch, false);
         }
     }
 
@@ -1049,12 +1280,20 @@ impl ModuleManager {
                 }
                 continue;
             }
+            if m.module_type == "mdd" {
+                if let Some(nid) = parse_mdd_node_id(&m.base_id) {
+                    let estop = build_mdd_command_payload(MDD_CMD_ESTOP, 0x0F, 0.0);
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_COMMAND, 0), &estop, ch, true);
+                    let zero = [0u8; 8];
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 0), &zero, ch, false);
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 1), &zero, ch, false);
+                }
+                continue;
+            }
             let Some(base_id) = parse_hex_id(&m.base_id) else {
                 continue;
             };
-            if m.module_type == "mdd" {
-                (self.send_can_fn)(base_id + 0x20, &[0u8; 8], ch, false);
-            } else if m.module_type == "solenoid" {
+            if m.module_type == "solenoid" {
                 (self.send_can_fn)(base_id, &[0u8, 0u8], ch, false);
             }
         }
@@ -1114,12 +1353,20 @@ impl ModuleManager {
                 }
                 continue;
             }
+            if m.module_type == "mdd" {
+                if let Some(nid) = parse_mdd_node_id(&m.base_id) {
+                    let estop = build_mdd_command_payload(MDD_CMD_ESTOP, 0x0F, 0.0);
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_COMMAND, 0), &estop, ch, true);
+                    let zero = [0u8; 8];
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 0), &zero, ch, false);
+                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 1), &zero, ch, false);
+                }
+                continue;
+            }
             let Some(base_id) = parse_hex_id(&m.base_id) else {
                 continue;
             };
-            if m.module_type == "mdd" {
-                (self.send_can_fn)(base_id + 0x20, &[0u8; 8], ch, false);
-            } else if m.module_type == "solenoid" {
+            if m.module_type == "solenoid" {
                 (self.send_can_fn)(base_id, &[0u8, 0u8], ch, false);
             }
         }
@@ -1234,9 +1481,9 @@ impl ModuleManager {
                 break;
             }
 
-            // 未完了のMDDモジュールに対してパラメータを送信
+            // 未完了のMDDモジュールに対してパラメータを送信 (v2: 拡張ID + float)
             for m in &mdd_modules {
-                let Some(base_id) = parse_hex_id(&m.base_id) else {
+                let Some(node_id) = parse_mdd_node_id(&m.base_id) else {
                     continue;
                 };
                 let mod_ch = resolve_module_channel(m);
@@ -1257,38 +1504,38 @@ impl ModuleManager {
 
                 let params = m.parameters.clone().unwrap_or_default();
 
-                // 1. M1〜M4のPIDゲインおよび車輪径の送信 (Base ID + 0x00 .. 0x03)
-                for idx in 0..4u16 {
+                // 1. M1〜M4のPIDゲイン P/I および D/出力設定の送信 (MSG=0x01, 0x02 / SUB=0..3)
+                for idx in 0..4u8 {
                     let key = format!("m{}", idx + 1);
                     let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
 
-                    let dir_sign: f64 = if mp.direction >= 0 { 1.0 } else { -1.0 };
+                    let pi_payload = build_mdd_param_pi_payload(mp.p, mp.i);
+                    self.send_mdd_ext(
+                        mdd_can_id(node_id, MDD_MSG_PARAM_PI, idx),
+                        &pi_payload,
+                        mod_ch,
+                        true,
+                    );
+                    tokio::time::sleep(Duration::from_millis(25)).await;
 
-                    // altair_framework および MDD ファームウェア仕様に準拠:
-                    // P, I, D は 1000倍、車輪径(mm)は符号で回転方向(Fwd:+ / Rev:-)を表現して int16_t リトルエンディアンにパック
-                    let p_int = (mp.p * 1000.0).round();
-                    let i_int = (mp.i * 1000.0).round();
-                    let d_int = (mp.d * 1000.0).round();
-                    let dia_int = (mp.diameter.abs() * dir_sign).round();
-
-                    let mut payload = [0u8; 8];
-                    payload[0..2].copy_from_slice(&encode_int16_le(p_int));
-                    payload[2..4].copy_from_slice(&encode_int16_le(i_int));
-                    payload[4..6].copy_from_slice(&encode_int16_le(d_int));
-                    payload[6..8].copy_from_slice(&encode_int16_le(dia_int));
-
-                    (self.send_can_fn)(base_id + idx, &payload, mod_ch, true);
-                    // 3連送(約5ms) + STM32側15ms保持ウィンドウ + ポーリング余裕を確保するため35ms待機
-                    tokio::time::sleep(Duration::from_millis(35)).await;
+                    let d_payload = build_mdd_param_d_payload(mp.d, mp.direction, mp.max_pwm);
+                    self.send_mdd_ext(
+                        mdd_can_id(node_id, MDD_MSG_PARAM_D, idx),
+                        &d_payload,
+                        mod_ch,
+                        true,
+                    );
+                    tokio::time::sleep(Duration::from_millis(25)).await;
                 }
 
-                // 2. 4chの制御モード一括送信とシステム起動トリガ (Base ID + 0x10)
-                let mut mode_payload = [0u8; 4];
+                // 2. 4chの制御モード一括送信とシステム起動トリガ (MSG=0x03, enable=1)
+                let mut modes = [0u8; 4];
                 for idx in 0..4usize {
                     let key = format!("m{}", idx + 1);
                     let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
-                    mode_payload[idx] = mp.mode;
+                    modes[idx] = mp.mode;
                 }
+                let mode_payload = build_mdd_mode_payload(modes, true);
 
                 // 起動トリガ送信時刻を先に記録し、直後に返る status == 1 返信を確実に捕捉できるようにする
                 {
@@ -1296,7 +1543,12 @@ impl ModuleManager {
                     g.mdd_param_sent_at.insert(m.name.clone(), Instant::now());
                 }
 
-                (self.send_can_fn)(base_id + 0x10, &mode_payload, mod_ch, true);
+                self.send_mdd_ext(
+                    mdd_can_id(node_id, MDD_MSG_MODE, 0),
+                    &mode_payload,
+                    mod_ch,
+                    true,
+                );
                 tokio::time::sleep(Duration::from_millis(40)).await;
 
                 // 起動直後のマイコンおよび他マイコンが 500ms CANタイムアウト(Err:0x01)にならないよう目標値フレームを送出
@@ -1439,15 +1691,16 @@ impl ModuleManager {
                 else {
                     return;
                 };
-                let Some(bid) = parse_hex_id(&m.base_id) else {
+                let Some(nid) = parse_mdd_node_id(&m.base_id) else {
                     return;
                 };
                 (
-                    bid,
+                    nid,
                     resolve_module_channel(m).to_string(),
                     m.parameters.clone().unwrap_or_default(),
                 )
             };
+            let node_id = base_id;
 
             let _ = mgr.ws_tx.send(WsEvent::BehaviorLog {
                 data: format!(
@@ -1456,8 +1709,9 @@ impl ModuleManager {
                 ),
             });
 
-            // 1. M1〜M4のPIDゲインおよび車輪径を送信 (Base ID + 0x00 .. 0x03)
-            for idx in 0..4u16 {
+            // 1. M1〜M4のPIDゲイン P/I および D/出力設定を送信 (MSG=0x01, 0x02)
+
+            for idx in 0..4u8 {
                 {
                     let g = mgr.inner.lock().unwrap();
                     if !g.config.auto_send_params || g.emergency_stopped || g.is_sending_params {
@@ -1466,30 +1720,34 @@ impl ModuleManager {
                 }
                 let key = format!("m{}", idx + 1);
                 let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
-                let dir_sign: f64 = if mp.direction >= 0 { 1.0 } else { -1.0 };
 
-                let p_int = (mp.p * 1000.0).round();
-                let i_int = (mp.i * 1000.0).round();
-                let d_int = (mp.d * 1000.0).round();
-                let dia_int = (mp.diameter.abs() * dir_sign).round();
+                let pi_payload = build_mdd_param_pi_payload(mp.p, mp.i);
+                mgr.send_mdd_ext(
+                    mdd_can_id(node_id, MDD_MSG_PARAM_PI, idx),
+                    &pi_payload,
+                    &mod_ch,
+                    true,
+                );
+                std::thread::sleep(Duration::from_millis(25));
 
-                let mut payload = [0u8; 8];
-                payload[0..2].copy_from_slice(&encode_int16_le(p_int));
-                payload[2..4].copy_from_slice(&encode_int16_le(i_int));
-                payload[4..6].copy_from_slice(&encode_int16_le(d_int));
-                payload[6..8].copy_from_slice(&encode_int16_le(dia_int));
-
-                (mgr.send_can_fn)(base_id + idx, &payload, &mod_ch, true);
-                std::thread::sleep(Duration::from_millis(35));
+                let d_payload = build_mdd_param_d_payload(mp.d, mp.direction, mp.max_pwm);
+                mgr.send_mdd_ext(
+                    mdd_can_id(node_id, MDD_MSG_PARAM_D, idx),
+                    &d_payload,
+                    &mod_ch,
+                    true,
+                );
+                std::thread::sleep(Duration::from_millis(25));
             }
 
-            // 2. 4chの制御モード一括送信と起動トリガ (Base ID + 0x10)
-            let mut mode_payload = [0u8; 4];
+            // 2. 4chの制御モード一括送信と起動トリガ (MSG=0x03, enable=1)
+            let mut modes = [0u8; 4];
             for idx in 0..4usize {
                 let key = format!("m{}", idx + 1);
                 let mp = params.get(&key).cloned().unwrap_or_else(MotorParam::default);
-                mode_payload[idx] = mp.mode;
+                modes[idx] = mp.mode;
             }
+            let mode_payload = build_mdd_mode_payload(modes, true);
 
             {
                 let mut g = mgr.inner.lock().unwrap();
@@ -1499,11 +1757,28 @@ impl ModuleManager {
                 g.mdd_param_sent_at.insert(mod_name.clone(), Instant::now());
             }
 
-            (mgr.send_can_fn)(base_id + 0x10, &mode_payload, &mod_ch, true);
+            mgr.send_mdd_ext(
+                mdd_can_id(node_id, MDD_MSG_MODE, 0),
+                &mode_payload,
+                &mod_ch,
+                true,
+            );
             std::thread::sleep(Duration::from_millis(40));
 
             // 3. 起動直後のCAN受信タイムアウト防止用に初期目標値(0)を送信しつつ status == 1 を待機
-            (mgr.send_can_fn)(base_id + 0x20, &[0u8; 8], &mod_ch, false);
+            let zero_payload = [0u8; 8];
+            mgr.send_mdd_ext(
+                mdd_can_id(node_id, MDD_MSG_TARGET, 0),
+                &zero_payload,
+                &mod_ch,
+                false,
+            );
+            mgr.send_mdd_ext(
+                mdd_can_id(node_id, MDD_MSG_TARGET, 1),
+                &zero_payload,
+                &mod_ch,
+                false,
+            );
 
             let wait_start = Instant::now();
             let mut confirmed = false;
@@ -1523,7 +1798,18 @@ impl ModuleManager {
                         break;
                     }
                 }
-                (mgr.send_can_fn)(base_id + 0x20, &[0u8; 8], &mod_ch, false);
+                mgr.send_mdd_ext(
+                    mdd_can_id(node_id, MDD_MSG_TARGET, 0),
+                    &zero_payload,
+                    &mod_ch,
+                    false,
+                );
+                mgr.send_mdd_ext(
+                    mdd_can_id(node_id, MDD_MSG_TARGET, 1),
+                    &zero_payload,
+                    &mod_ch,
+                    false,
+                );
             }
 
             if confirmed {
@@ -1573,27 +1859,35 @@ impl ModuleManager {
 
         {
             let mut g = self.inner.lock().unwrap();
-            let mods: Vec<(String, u16, String)> = g
+            let mods: Vec<(String, u8, String)> = g
                 .config
                 .modules
                 .iter()
                 .filter(|m| m.module_type == "mdd")
                 .filter_map(|m| {
-                    parse_hex_id(&m.base_id)
-                        .map(|bid| (m.name.clone(), bid, resolve_module_channel(m).to_string()))
+                    parse_mdd_node_id(&m.base_id)
+                        .map(|nid| (m.name.clone(), nid, resolve_module_channel(m).to_string()))
                 })
                 .collect();
 
-            for (mod_name, base_id, mod_ch) in mods {
-                if !channel_matches(&mod_ch, &frame.channel) {
+            for (mod_name, node_id, mod_ch) in mods {
+                if !frame.is_extended || !channel_matches(&mod_ch, &frame.channel) {
                     continue;
                 }
-                if can_id == (base_id as u32) + 0x30 {
-                    if data.len() < 6 {
+                if ((can_id >> 24) & 0x1F) != MDD_CAN_PREFIX
+                    || (((can_id >> 16) & 0xFF) as u8) != node_id
+                {
+                    continue;
+                }
+                let msg_type = ((can_id >> 8) & 0xFF) as u8;
+                let sub_id = (can_id & 0xFF) as u8;
+                if msg_type == MDD_MSG_STATUS && sub_id == 0 {
+                    if data.len() < 7 {
                         continue;
                     }
                     let status_byte = data[5];
                     let error_code = data[4];
+                    let packed_modes = data[6];
                     let is_running = g.is_running;
                     let is_sending = g.is_sending_params;
 
@@ -1607,6 +1901,12 @@ impl ModuleManager {
                         ];
                         cache.error_code = error_code;
                         cache.system_status = status_byte;
+                        cache.modes = [
+                            packed_modes & 0x03,
+                            (packed_modes >> 2) & 0x03,
+                            (packed_modes >> 4) & 0x03,
+                            (packed_modes >> 6) & 0x03,
+                        ];
                     }
 
                     if status_byte == 1 {
@@ -1710,17 +2010,14 @@ impl ModuleManager {
                             data: cache,
                         });
                     }
-                } else if can_id == (base_id as u32) + 0x40 {
+                } else if msg_type == MDD_MSG_DEG && sub_id <= 1 {
                     if data.len() < 8 {
                         continue;
                     }
+                    let ch0 = (sub_id as usize) * 2;
                     if let Some(cache) = g.mdd_feedback_cache.get_mut(&mod_name) {
-                        cache.angles = [
-                            decode_int16_le(data[0], data[1]) as f64 / 10.0,
-                            decode_int16_le(data[2], data[3]) as f64 / 10.0,
-                            decode_int16_le(data[4], data[5]) as f64 / 10.0,
-                            decode_int16_le(data[6], data[7]) as f64 / 10.0,
-                        ];
+                        cache.angles[ch0] = decode_f32_le(&data[0..4]);
+                        cache.angles[ch0 + 1] = decode_f32_le(&data[4..8]);
                     }
                     if let Some(mut cache) = g.mdd_feedback_cache.get(&mod_name).cloned() {
                         cache.targets = g.mdd_targets.get(&mod_name).copied().unwrap_or([0.0; 4]);
@@ -1729,17 +2026,14 @@ impl ModuleManager {
                             data: cache,
                         });
                     }
-                } else if can_id == (base_id as u32) + 0x50 {
+                } else if msg_type == MDD_MSG_RPS && sub_id <= 1 {
                     if data.len() < 8 {
                         continue;
                     }
+                    let ch0 = (sub_id as usize) * 2;
                     if let Some(cache) = g.mdd_feedback_cache.get_mut(&mod_name) {
-                        cache.speeds = [
-                            decode_int16_le(data[0], data[1]) as f64 / 100.0,
-                            decode_int16_le(data[2], data[3]) as f64 / 100.0,
-                            decode_int16_le(data[4], data[5]) as f64 / 100.0,
-                            decode_int16_le(data[6], data[7]) as f64 / 100.0,
-                        ];
+                        cache.speeds[ch0] = decode_f32_le(&data[0..4]);
+                        cache.speeds[ch0 + 1] = decode_f32_le(&data[4..8]);
                     }
                     if let Some(mut cache) = g.mdd_feedback_cache.get(&mod_name).cloned() {
                         cache.targets = g.mdd_targets.get(&mod_name).copied().unwrap_or([0.0; 4]);
@@ -1988,6 +2282,7 @@ impl ModuleManager {
         let inner = self.inner.clone();
         let send_can_fn = self.send_can_fn.clone();
         let send_ext_can_fn = self.send_ext_can_fn.clone();
+        let send_ext_can_ex_fn = self.send_ext_can_ex_fn.clone();
 
         std::thread::spawn(move || {
             #[cfg(target_os = "windows")]
@@ -1998,7 +2293,7 @@ impl ModuleManager {
             loop {
                 let loop_start = Instant::now();
 
-                let (frames_to_send, rate_hz) = {
+                let (frames_to_send, ext_frames_to_send, rate_hz) = {
                     let mut g = inner.lock().unwrap();
                     let hz = if g.config.control_rate_hz > 0 {
                         g.config.control_rate_hz
@@ -2007,16 +2302,44 @@ impl ModuleManager {
                     };
 
                     if g.is_sending_params {
-                        (Vec::new(), hz)
+                        (Vec::new(), Vec::new(), hz)
                     } else {
                         let is_running = g.is_running;
                         let modules = g.config.modules.clone();
                         let mut frames: Vec<(u16, Vec<u8>, String)> = Vec::new();
+                        let mut ext_frames: Vec<(u32, Vec<u8>, String)> = Vec::new();
                         // RoboMaster 用フレーム合成マップ: (channel, tx_can_id) -> ([i16; 4], 送信要否)
                         let mut rm_groups: HashMap<(String, u16), ([i16; 4], bool)> = HashMap::new();
 
                         for m in &modules {
                             let mod_ch = resolve_module_channel(m).to_string();
+                            if m.module_type == "mdd" {
+                                if g.mdd_sending_single.contains(&m.name) {
+                                    continue;
+                                }
+                                let targets =
+                                    g.mdd_targets.get(&m.name).copied().unwrap_or([0.0; 4]);
+                                let any_non_zero = targets.iter().any(|&t| t.abs() > 0.001);
+                                if !is_running && !any_non_zero {
+                                    continue;
+                                }
+                                let Some(nid) = parse_mdd_node_id(&m.base_id) else {
+                                    continue;
+                                };
+                                let p01 = encode_f32_le_pair(targets[0], targets[1]);
+                                let p23 = encode_f32_le_pair(targets[2], targets[3]);
+                                ext_frames.push((
+                                    mdd_can_id(nid, MDD_MSG_TARGET, 0),
+                                    p01.to_vec(),
+                                    mod_ch.clone(),
+                                ));
+                                ext_frames.push((
+                                    mdd_can_id(nid, MDD_MSG_TARGET, 1),
+                                    p23.to_vec(),
+                                    mod_ch,
+                                ));
+                                continue;
+                            }
                             if m.module_type == "robomas" {
                                 let param = m.robomas.clone().unwrap_or_default();
                                 let Some(mid) =
@@ -2096,12 +2419,21 @@ impl ModuleManager {
                                     if !is_running && !any_non_zero {
                                         continue;
                                     }
-                                    let mut payload = Vec::with_capacity(8);
-                                    for t in targets {
-                                        let scaled = (t * 10.0).trunc();
-                                        payload.extend_from_slice(&encode_int16_le(scaled));
-                                    }
-                                    frames.push((base_id + 0x20, payload, mod_ch));
+                                    let Some(nid) = parse_mdd_node_id(&m.base_id) else {
+                                        continue;
+                                    };
+                                    let p01 = encode_f32_le_pair(targets[0], targets[1]);
+                                    let p23 = encode_f32_le_pair(targets[2], targets[3]);
+                                    ext_frames.push((
+                                        mdd_can_id(nid, MDD_MSG_TARGET, 0),
+                                        p01.to_vec(),
+                                        mod_ch.clone(),
+                                    ));
+                                    ext_frames.push((
+                                        mdd_can_id(nid, MDD_MSG_TARGET, 1),
+                                        p23.to_vec(),
+                                        mod_ch,
+                                    ));
                                 }
                                 "servo" => {
                                     let angles =
@@ -2142,12 +2474,19 @@ impl ModuleManager {
                             frames.push((tx_id, payload, ch));
                         }
 
-                        (frames, hz)
+                        (frames, ext_frames, hz)
                     }
                 };
 
                 for (id, payload, ch) in frames_to_send {
                     (send_can_fn)(id, &payload, &ch, false);
+                }
+                for (ext_id, payload, ch) in ext_frames_to_send {
+                    if let Some(ref f) = *send_ext_can_ex_fn.lock().unwrap() {
+                        f(ext_id, &payload, &ch, false);
+                    } else if let Some(ref f) = *send_ext_can_fn.lock().unwrap() {
+                        f(ext_id, &payload);
+                    }
                 }
 
                 let target_period =
@@ -2294,6 +2633,7 @@ mod tests {
                                 diameter: 100.0,
                                 direction: 1,
                                 mode,
+                                max_pwm: 99,
                             },
                         );
                     }
@@ -2313,93 +2653,114 @@ mod tests {
         }
     }
 
-    fn send_mdd_status(mm: &ModuleManager, base_id: u32, status: u8) {
+    fn send_mdd_status(mm: &ModuleManager, node_id: u8, status: u8) {
         mm.handle_can_rx(&CanFrameEvent {
             direction: "RX".to_string(),
             channel: "can1".to_string(),
-            id: base_id + 0x30,
-            is_extended: false,
+            id: mdd_can_id(node_id, MDD_MSG_STATUS, 0),
+            is_extended: true,
             dlc: 8,
             data: vec![0, 0, 0, 0, 0, status, 0, 0],
         });
     }
 
     #[test]
+    fn test_mdd_v2_id_and_payload_helpers() {
+        assert_eq!(parse_mdd_node_id("1"), Some(1));
+        assert_eq!(parse_mdd_node_id("0x02"), Some(2));
+        assert_eq!(parse_mdd_node_id("0x1E030000"), Some(3));
+        assert_eq!(parse_mdd_node_id("0"), None);
+        assert_eq!(parse_mdd_node_id("255"), None);
+        assert_eq!(mdd_can_id(1, MDD_MSG_PARAM_PI, 0), 0x1E010100);
+        assert_eq!(mdd_can_id(2, MDD_MSG_TARGET, 1), 0x1E021001);
+
+        let pi = build_mdd_param_pi_payload(12.5, 0.25);
+        assert!((decode_f32_le(&pi[0..4]) - 12.5).abs() < 1e-5);
+        assert!((decode_f32_le(&pi[4..8]) - 0.25).abs() < 1e-5);
+
+        let cmd = build_mdd_command_payload(MDD_CMD_ENC_RESET, 0x05, 90.0);
+        assert_eq!(cmd[0], MDD_CMD_ENC_RESET);
+        assert_eq!(cmd[1], 0x05);
+        assert!((decode_f32_le(&cmd[2..6]) - 90.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn test_mdd_auto_send_on_initial_boot() {
         let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_boot.json");
-        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 12.5, 1)]);
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "1", 12.5, 1)]);
         std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
 
-        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
-        let sent_clone = sent_frames.clone();
+        let sent_ext: Arc<Mutex<Vec<(u32, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_ext.clone();
         let (ws_tx, _) = broadcast::channel(32);
         let mm = ModuleManager::new(
             tmp_cfg.clone(),
-            Arc::new(move |id, data, _, _| {
-                sent_clone.lock().unwrap().push((id, data.to_vec()));
-            }),
+            Arc::new(|_, _, _, _| {}),
             ws_tx,
         );
+        mm.set_ext_can_ex_sender(Arc::new(move |id, data, _, _| {
+            sent_clone.lock().unwrap().push((id, data.to_vec()));
+        }));
 
         // 初回接続時の status=0 を3回受信すると自動送信が発火する
         for _ in 0..3 {
-            send_mdd_status(&mm, 0x200, 0);
+            send_mdd_status(&mm, 1, 0);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(350));
         // 起動応答 status=1 を返す
-        send_mdd_status(&mm, 0x200, 1);
+        send_mdd_status(&mm, 1, 1);
         std::thread::sleep(Duration::from_millis(80));
 
-        let captured = sent_frames.lock().unwrap().clone();
+        let captured = sent_ext.lock().unwrap().clone();
         let is_running = mm.inner.lock().unwrap().is_running;
         let _ = std::fs::remove_file(&tmp_cfg);
 
-        assert!(captured.iter().any(|(id, _)| *id == 0x200), "PIDフレーム未送信: {:?}", captured);
-        assert!(captured.iter().any(|(id, _)| *id == 0x203), "M4 PIDフレーム未送信: {:?}", captured);
-        assert!(captured.iter().any(|(id, d)| *id == 0x210 && d == &vec![1, 1, 1, 1]), "モードフレーム不一致: {:?}", captured);
-        assert!(captured.iter().any(|(id, _)| *id == 0x220), "初期目標値0フレーム未送信: {:?}", captured);
+        assert!(captured.iter().any(|(id, _)| *id == mdd_can_id(1, MDD_MSG_PARAM_PI, 0)), "P/Iフレーム未送信: {:?}", captured);
+        assert!(captured.iter().any(|(id, _)| *id == mdd_can_id(1, MDD_MSG_PARAM_D, 3)), "M4 Dフレーム未送信: {:?}", captured);
+        assert!(captured.iter().any(|(id, d)| *id == mdd_can_id(1, MDD_MSG_MODE, 0) && &d[0..5] == &[1, 1, 1, 1, 1]), "モードフレーム不一致: {:?}", captured);
+        assert!(captured.iter().any(|(id, _)| *id == mdd_can_id(1, MDD_MSG_TARGET, 0)), "初期目標値0フレーム未送信: {:?}", captured);
         assert!(is_running, "status=1受信後にis_runningになっていない");
     }
 
     #[test]
     fn test_mdd_auto_send_uses_updated_gui_params_on_reset() {
         let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_updated.json");
-        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 5.0, 0)]);
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "1", 5.0, 0)]);
         std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
 
-        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
-        let sent_clone = sent_frames.clone();
+        let sent_ext: Arc<Mutex<Vec<(u32, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_ext.clone();
         let (ws_tx, _) = broadcast::channel(32);
         let mm = ModuleManager::new(
             tmp_cfg.clone(),
-            Arc::new(move |id, data, _, _| {
-                sent_clone.lock().unwrap().push((id, data.to_vec()));
-            }),
+            Arc::new(|_, _, _, _| {}),
             ws_tx,
         );
+        mm.set_ext_can_ex_sender(Arc::new(move |id, data, _, _| {
+            sent_clone.lock().unwrap().push((id, data.to_vec()));
+        }));
 
         // 稼働中状態を模擬
-        send_mdd_status(&mm, 0x200, 1);
+        send_mdd_status(&mm, 1, 1);
         // GUIでPゲインを 8.5、モードを 2 に更新
-        let updated = make_test_mdd_config(true, vec![("MDD1", "0x200", 8.5, 2)]);
+        let updated = make_test_mdd_config(true, vec![("MDD1", "1", 8.5, 2)]);
         mm.update_config(updated).unwrap();
-        sent_frames.lock().unwrap().clear();
+        sent_ext.lock().unwrap().clear();
 
         // リセット検知 (status=0 を3回)
         for _ in 0..3 {
-            send_mdd_status(&mm, 0x200, 0);
+            send_mdd_status(&mm, 1, 0);
         }
-        std::thread::sleep(Duration::from_millis(250));
-        send_mdd_status(&mm, 0x200, 1);
+        std::thread::sleep(Duration::from_millis(350));
+        send_mdd_status(&mm, 1, 1);
         std::thread::sleep(Duration::from_millis(50));
 
-        let captured = sent_frames.lock().unwrap().clone();
+        let captured = sent_ext.lock().unwrap().clone();
         let _ = std::fs::remove_file(&tmp_cfg);
 
-        // P=8.5 * 1000 = 8500
-        let expected_p = (8500i16).to_le_bytes();
-        let pid_ok = captured.iter().any(|(id, d)| *id == 0x200 && d.len() == 8 && d[0] == expected_p[0] && d[1] == expected_p[1]);
-        let mode_ok = captured.iter().any(|(id, d)| *id == 0x210 && d == &vec![2, 2, 2, 2]);
+        let expected_p = (8.5f32).to_le_bytes();
+        let pid_ok = captured.iter().any(|(id, d)| *id == mdd_can_id(1, MDD_MSG_PARAM_PI, 0) && d.len() == 8 && d[0..4] == expected_p);
+        let mode_ok = captured.iter().any(|(id, d)| *id == mdd_can_id(1, MDD_MSG_MODE, 0) && &d[0..5] == &[2, 2, 2, 2, 1]);
         assert!(pid_ok, "更新後のPゲインが再送信されていない: {:?}", captured);
         assert!(mode_ok, "更新後のモードが再送信されていない: {:?}", captured);
     }
@@ -2409,20 +2770,21 @@ mod tests {
         let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_multi.json");
         let cfg = make_test_mdd_config(
             true,
-            vec![("MDD1", "0x200", 5.0, 0), ("MDD2", "0x300", 7.0, 1)],
+            vec![("MDD1", "1", 5.0, 0), ("MDD2", "2", 7.0, 1)],
         );
         std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
 
-        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
-        let sent_clone = sent_frames.clone();
+        let sent_ext: Arc<Mutex<Vec<(u32, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_ext.clone();
         let (ws_tx, _) = broadcast::channel(32);
         let mm = ModuleManager::new(
             tmp_cfg.clone(),
-            Arc::new(move |id, data, _, _| {
-                sent_clone.lock().unwrap().push((id, data.to_vec()));
-            }),
+            Arc::new(|_, _, _, _| {}),
             ws_tx,
         );
+        mm.set_ext_can_ex_sender(Arc::new(move |id, data, _, _| {
+            sent_clone.lock().unwrap().push((id, data.to_vec()));
+        }));
 
         {
             let mut g = mm.inner.lock().unwrap();
@@ -2430,26 +2792,26 @@ mod tests {
             g.mdd_param_confirmed.insert("MDD1".to_string(), true);
             g.mdd_param_confirmed.insert("MDD2".to_string(), true);
         }
-        send_mdd_status(&mm, 0x200, 1);
-        send_mdd_status(&mm, 0x300, 1);
-        sent_frames.lock().unwrap().clear();
+        send_mdd_status(&mm, 1, 1);
+        send_mdd_status(&mm, 2, 1);
+        sent_ext.lock().unwrap().clear();
 
         // MDD2のみリセット
         for _ in 0..3 {
-            send_mdd_status(&mm, 0x300, 0);
+            send_mdd_status(&mm, 2, 0);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(350));
         let is_running_during = mm.inner.lock().unwrap().is_running;
-        send_mdd_status(&mm, 0x300, 1);
+        send_mdd_status(&mm, 2, 1);
         std::thread::sleep(Duration::from_millis(50));
 
-        let captured = sent_frames.lock().unwrap().clone();
+        let captured = sent_ext.lock().unwrap().clone();
         let _ = std::fs::remove_file(&tmp_cfg);
 
         assert!(is_running_during, "1台リセット時に他MDDの制御フラグが落ちている");
-        assert!(captured.iter().any(|(id, _)| *id == 0x300), "MDD2への再送信が行われていない");
-        assert!(captured.iter().any(|(id, _)| *id == 0x310), "MDD2のモードフレームが送信されていない");
-        assert!(!captured.iter().any(|(id, _)| *id == 0x200 || *id == 0x210), "正常なMDD1へ不要な再送信が行われた");
+        assert!(captured.iter().any(|(id, _)| *id == mdd_can_id(2, MDD_MSG_PARAM_PI, 0)), "MDD2への再送信が行われていない");
+        assert!(captured.iter().any(|(id, _)| *id == mdd_can_id(2, MDD_MSG_MODE, 0)), "MDD2のモードフレームが送信されていない");
+        assert!(!captured.iter().any(|(id, _)| *id == mdd_can_id(1, MDD_MSG_PARAM_PI, 0) || *id == mdd_can_id(1, MDD_MSG_MODE, 0)), "正常なMDD1へ不要な再送信が行われた");
     }
 
     #[test]
@@ -2473,7 +2835,7 @@ mod tests {
         sent_frames.lock().unwrap().clear();
 
         for _ in 0..5 {
-            send_mdd_status(&mm, 0x200, 0);
+            send_mdd_status(&mm, 1, 0);
         }
         std::thread::sleep(Duration::from_millis(120));
 

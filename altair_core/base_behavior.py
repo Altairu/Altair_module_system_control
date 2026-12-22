@@ -197,6 +197,7 @@ class MddFeedback:
         self.limit_switches = [False, False, False, False]
         self.error_code = 0
         self.system_status = 0
+        self.modes = [0, 0, 0, 0]
         self.angles = [0.0, 0.0, 0.0, 0.0]
         self.speeds = [0.0, 0.0, 0.0, 0.0]
 
@@ -342,6 +343,65 @@ class MddClient:
 
     def get_feedback(self):
         return self.latest_feedback
+
+    def _send_control_cmd(self, cmd_type: int, ch_mask: int = 0x0F, preset_deg: float = 0.0):
+        val = float(preset_deg)
+        if not math.isfinite(val):
+            val = 0.0
+        self.behavior._ws.send_json(
+            {
+                "type": "mdd_control_cmd",
+                "name": self.name,
+                "cmd_type": int(cmd_type),
+                "ch_mask": int(ch_mask) & 0x0F,
+                "preset_deg": val,
+            }
+        )
+
+    def reset_encoder(self, ch_mask: int = 0x0F, preset_deg: float = 0.0):
+        """指定チャンネルのエンコーダ角度を preset_deg [deg] にリセットする"""
+        self._send_control_cmd(0x01, ch_mask, preset_deg)
+
+    def reset_pid(self, ch_mask: int = 0x0F):
+        """指定チャンネルのPID内部状態(積分項・前回偏差)をリセットする"""
+        self._send_control_cmd(0x02, ch_mask, 0.0)
+
+    def reset_all(self, ch_mask: int = 0x0F, preset_deg: float = 0.0):
+        """指定チャンネルのエンコーダとPIDを同時にリセットする"""
+        self._send_control_cmd(0x03, ch_mask, preset_deg)
+
+    def emergency_stop(self):
+        """全軸の出力と目標値を0にして待機状態へ戻す"""
+        self._send_control_cmd(0x04, 0x0F, 0.0)
+
+    def set_modes(self, modes, enable: bool = True):
+        """4chの制御モードを運転中に変更する (0=PWM, 1=速度, 2=角度)"""
+        padded = [max(0, min(2, int(m))) for m in list(modes)[:4]]
+        while len(padded) < 4:
+            padded.append(0)
+        self.behavior._ws.send_json(
+            {
+                "type": "mdd_set_mode",
+                "name": self.name,
+                "modes": padded,
+                "enable": bool(enable),
+            }
+        )
+
+    def set_pid(self, channel: int, p: float, i: float, d: float, direction: int = 1, max_pwm: int = 99):
+        """指定チャンネル(1..4)のPIDゲインと出力設定を運転中に変更する"""
+        self.behavior._ws.send_json(
+            {
+                "type": "mdd_set_pid",
+                "name": self.name,
+                "channel": max(1, min(4, int(channel))),
+                "p": float(p) if math.isfinite(float(p)) else 0.0,
+                "i": float(i) if math.isfinite(float(i)) else 0.0,
+                "d": float(d) if math.isfinite(float(d)) else 0.0,
+                "direction": -1 if int(direction) < 0 else 1,
+                "max_pwm": max(0, min(99, int(max_pwm))),
+            }
+        )
 
 
 class ServoClient:

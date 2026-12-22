@@ -37,6 +37,20 @@ data class ModuleEntry(
     }
 
     /**
+     * MDD v2 の Node ID (1..254) をパースする ("1", "0x01", "0x1E010000" 形式に対応)
+     */
+    fun parsedMddNodeId(): Int {
+        val trimmed = baseId.trim()
+        val value = if (trimmed.startsWith("0x", ignoreCase = true)) {
+            val raw = trimmed.substring(2).toLongOrNull(16) ?: 1L
+            if ((raw ushr 24) == 0x1EL) ((raw ushr 16) and 0xFFL).toInt() else raw.toInt()
+        } else {
+            trimmed.toIntOrNull() ?: 1
+        }
+        return value.coerceIn(1, 254)
+    }
+
+    /**
      * RoboMaster のモーター ID (1..8, GM6020 は 1..7) をパースする
      */
     fun parsedRobomasMotorId(): Int {
@@ -91,7 +105,7 @@ data class MddParameters(
 }
 
 /**
- * モータ 1ch 分の PID・車輪径・回転方向・制御モード
+ * モータ 1ch 分の PID・車輪径・回転方向・制御モード・最大PWM
  */
 @Serializable
 data class MotorParams(
@@ -100,7 +114,9 @@ data class MotorParams(
     val d: Double = 0.0,
     val diameter: Double = 100.0,
     val direction: Int = 1,
-    val mode: Int = 0 // 0=速度, 1=角度, 2=位置
+    val mode: Int = 0, // 0=PWM, 1=速度, 2=角度
+    @SerialName("max_pwm")
+    val maxPwm: Int = 99
 )
 
 /**

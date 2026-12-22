@@ -49,18 +49,28 @@ class EthCanProtocolAndControllerTest {
     fun mddServoSolenoidPayloads() {
         val controller = ModuleController(null)
 
-        val pid = controller.buildMddPidPayload(
-            MotorParams(p = 10.0, i = 0.5, d = 0.0, diameter = 100.0, direction = -1, mode = 0)
-        )
-        assertEquals(8, pid.size)
-        assertEquals(10000, ModuleController.readInt16Le(pid, 0))
-        assertEquals(500, ModuleController.readInt16Le(pid, 2))
-        assertEquals(0, ModuleController.readInt16Le(pid, 4))
-        assertEquals(-100, ModuleController.readInt16Le(pid, 6))
+        val mp = MotorParams(p = 10.5, i = 0.25, d = 0.1, diameter = 100.0, direction = -1, mode = 1, maxPwm = 80)
+        val pi = controller.buildMddPidPiPayload(mp)
+        assertEquals(8, pi.size)
+        assertEquals(10.5f, ModuleController.readFloat32Le(pi, 0), 1e-4f)
+        assertEquals(0.25f, ModuleController.readFloat32Le(pi, 4), 1e-4f)
 
-        val targets = controller.buildMddTargetPayload(listOf(12.3, -4.5, 0.0, 1.0))
-        assertEquals(123, ModuleController.readInt16Le(targets, 0))
-        assertEquals(-45, ModuleController.readInt16Le(targets, 2))
+        val pd = controller.buildMddPidDPayload(mp)
+        assertEquals(8, pd.size)
+        assertEquals(0.1f, ModuleController.readFloat32Le(pd, 0), 1e-4f)
+        assertEquals((-1).toByte(), pd[4])
+        assertEquals(80.toByte(), pd[5])
+
+        val (t01, t23) = controller.buildMddTargetPayloads(listOf(12.3, -4.5, 180.0, -90.0))
+        assertEquals(12.3f, ModuleController.readFloat32Le(t01, 0), 1e-4f)
+        assertEquals(-4.5f, ModuleController.readFloat32Le(t01, 4), 1e-4f)
+        assertEquals(180.0f, ModuleController.readFloat32Le(t23, 0), 1e-4f)
+        assertEquals(-90.0f, ModuleController.readFloat32Le(t23, 4), 1e-4f)
+
+        val cmd = controller.buildMddCommandPayload(ModuleController.MDD_CMD_ENC_RESET, 0x05, 45.0f)
+        assertEquals(ModuleController.MDD_CMD_ENC_RESET.toByte(), cmd[0])
+        assertEquals(0x05.toByte(), cmd[1])
+        assertEquals(45.0f, ModuleController.readFloat32Le(cmd, 2), 1e-4f)
 
         val servo = controller.buildServoPayload(listOf(0, 90, 180, 200, -5, 45))
         assertArrayEquals(byteArrayOf(0, 90, 180.toByte(), 180.toByte(), 0, 45), servo)
@@ -78,17 +88,33 @@ class EthCanProtocolAndControllerTest {
         val statusFrame = CanFrameEvent(
             direction = "RX",
             channel = "can1",
-            id = 0x230L,
-            isExtended = false,
+            id = ModuleController.mddCanId(1, ModuleController.MDD_MSG_STATUS, 0),
+            isExtended = true,
             dlc = 8,
             data = byteArrayOf(1, 0, 1, 0, 0x02, 1, 0, 0),
             timestampMs = 5000L
         )
-        val updated = controller.applyMddFeedback(MddFeedbackState(), 0x200, statusFrame)!!
+        val updated = controller.applyMddFeedback(MddFeedbackState(), 1, statusFrame)!!
         assertEquals(listOf(true, false, true, false), updated.limitSwitches)
         assertEquals(2, updated.errorCode)
         assertEquals(1, updated.operationMode)
         assertEquals("CAN_RX_TIMEOUT", updated.errorLabel())
+
+        val degData = ByteArray(8)
+        ModuleController.writeFloat32Le(degData, 0, 4500.5f)
+        ModuleController.writeFloat32Le(degData, 4, -720.25f)
+        val degFrame = CanFrameEvent(
+            direction = "RX",
+            channel = "can1",
+            id = ModuleController.mddCanId(1, ModuleController.MDD_MSG_DEG, 0),
+            isExtended = true,
+            dlc = 8,
+            data = degData,
+            timestampMs = 5010L
+        )
+        val updatedDeg = controller.applyMddFeedback(updated, 1, degFrame)!!
+        assertEquals(4500.5, updatedDeg.anglesDeg[0], 1e-2)
+        assertEquals(-720.25, updatedDeg.anglesDeg[1], 1e-2)
     }
 
     @Test

@@ -211,8 +211,14 @@ impl EthCanBridge {
         guard.tx_queue.clear();
     }
 
-    /// 拡張29bit CANフレームを送信キューへ登録 (VESC等)
-    pub fn send_extended_frame(&self, ext_id: u32, data: &[u8], channel: &str) {
+    /// 拡張29bit CANフレームを送信キューへ登録 (MDD v2 / VESC / RobStride 等)
+    pub fn send_extended_frame(
+        &self,
+        ext_id: u32,
+        data: &[u8],
+        channel: &str,
+        is_config_frame: bool,
+    ) {
         let mut guard = self.inner.lock().unwrap();
         if !guard.is_connected {
             return;
@@ -256,20 +262,50 @@ impl EthCanBridge {
             }
         }
 
-        if guard.tx_queue.len() >= 128 {
-            guard.tx_queue.pop_front();
-        }
-        guard.tx_queue.push_back(TxQueueItem {
+        let item = TxQueueItem {
             can_id: eid,
             is_extended: true,
             send_to_can1,
             send_to_can2,
-            is_config_frame: false,
+            is_config_frame,
             payload,
             payload_len: ANALYZER_EXT_TX_SIZE,
             dlc: dlc as u8,
             raw_data: data[..dlc].to_vec(),
-        });
+        };
+
+        if is_config_frame {
+            guard.tx_queue.retain(|existing| {
+                !(existing.is_config_frame
+                    && existing.is_extended
+                    && existing.can_id == item.can_id
+                    && existing.send_to_can1 == item.send_to_can1
+                    && existing.send_to_can2 == item.send_to_can2)
+            });
+            for _ in 0..3 {
+                guard.tx_queue.push_back(item.clone());
+            }
+        } else {
+            for existing in guard.tx_queue.iter_mut() {
+                if !existing.is_config_frame
+                    && existing.is_extended
+                    && existing.can_id == item.can_id
+                    && existing.send_to_can1 == item.send_to_can1
+                    && existing.send_to_can2 == item.send_to_can2
+                {
+                    existing.payload = item.payload;
+                    existing.dlc = item.dlc;
+                    existing.raw_data = item.raw_data;
+                    return;
+                }
+            }
+            if guard.tx_queue.len() >= 128 {
+                if let Some(pos) = guard.tx_queue.iter().position(|it| !it.is_config_frame) {
+                    guard.tx_queue.remove(pos);
+                }
+            }
+            guard.tx_queue.push_back(item);
+        }
     }
 
     /// CANフレームを送信キューへ登録

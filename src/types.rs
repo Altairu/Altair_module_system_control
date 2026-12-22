@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// モータ1軸分のPID・モード・車輪径・回転方向パラメータ
+/// モータ1軸分のPID・モード・車輪径・回転方向・最大PWMパラメータ
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotorParam {
     #[serde(default = "default_p")]
@@ -16,6 +16,8 @@ pub struct MotorParam {
     pub direction: i32,
     #[serde(default)]
     pub mode: u8,
+    #[serde(default = "default_max_pwm")]
+    pub max_pwm: u8,
 }
 
 fn default_p() -> f64 {
@@ -27,6 +29,9 @@ fn default_diameter() -> f64 {
 fn default_direction() -> i32 {
     1
 }
+fn default_max_pwm() -> u8 {
+    99
+}
 
 impl Default for MotorParam {
     fn default() -> Self {
@@ -37,6 +42,7 @@ impl Default for MotorParam {
             diameter: 100.0,
             direction: 1,
             mode: 0,
+            max_pwm: 99,
         }
     }
 }
@@ -314,6 +320,8 @@ pub struct MddFeedbackData {
     pub limit_switches: [bool; 4],
     pub error_code: u8,
     pub system_status: u8,
+    #[serde(default)]
+    pub modes: [u8; 4],
     pub angles: [f64; 4],
     pub speeds: [f64; 4],
     #[serde(default)]
@@ -326,6 +334,7 @@ impl Default for MddFeedbackData {
             limit_switches: [false; 4],
             error_code: 0,
             system_status: 0,
+            modes: [0; 4],
             angles: [0.0; 4],
             speeds: [0.0; 4],
             targets: [0.0; 4],
