@@ -910,12 +910,14 @@ impl ModuleManager {
                 }
                 continue;
             }
-            if m.module_type == "vesc" {
-                if let Some(vid) = parse_vesc_id(&m.base_id) {
-                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
-                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
-                        ext_fn(arb_id, &[0u8; 4]);
-                    }
+            if m.module_type == "mdd" {
+                if parse_mdd_node_id(&m.base_id).is_some() {
+                    g.mdd_targets.entry(m.name.clone()).or_insert([0.0; 4]);
+                    let entry = prev_cache.get(&m.name).cloned().unwrap_or(MddFeedbackData {
+                        system_status: if is_running { 1 } else { 0 },
+                        ..Default::default()
+                    });
+                    g.mdd_feedback_cache.insert(m.name.clone(), entry);
                 }
                 continue;
             }
@@ -931,36 +933,10 @@ impl ModuleManager {
                 }
                 continue;
             }
-            if m.module_type == "vesc" {
-                if let Some(vid) = parse_vesc_id(&m.base_id) {
-                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
-                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
-                        ext_fn(arb_id, &[0u8; 4]);
-                    }
-                }
-                continue;
-            }
             if parse_hex_id(&m.base_id).is_none() {
                 continue;
             }
-            if m.module_type == "vesc" {
-                if let Some(vid) = parse_vesc_id(&m.base_id) {
-                    if let Some(ref ext_fn) = *self.send_ext_can_fn.lock().unwrap() {
-                        let arb_id = (VESC_CMD_SET_CURRENT << 8) | (vid as u32);
-                        ext_fn(arb_id, &[0u8; 4]);
-                    }
-                }
-                continue;
-            }
             match m.module_type.as_str() {
-                "mdd" => {
-                    g.mdd_targets.entry(m.name.clone()).or_insert([0.0; 4]);
-                    let entry = prev_cache.get(&m.name).cloned().unwrap_or(MddFeedbackData {
-                        system_status: if is_running { 1 } else { 0 },
-                        ..Default::default()
-                    });
-                    g.mdd_feedback_cache.insert(m.name.clone(), entry);
-                }
                 "servo" => {
                     g.servo_angles.entry(m.name.clone()).or_insert([90; 6]);
                 }
@@ -1355,8 +1331,6 @@ impl ModuleManager {
             }
             if m.module_type == "mdd" {
                 if let Some(nid) = parse_mdd_node_id(&m.base_id) {
-                    let estop = build_mdd_command_payload(MDD_CMD_ESTOP, 0x0F, 0.0);
-                    self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_COMMAND, 0), &estop, ch, true);
                     let zero = [0u8; 8];
                     self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 0), &zero, ch, false);
                     self.send_mdd_ext(mdd_can_id(nid, MDD_MSG_TARGET, 1), &zero, ch, false);
@@ -1384,16 +1358,16 @@ impl ModuleManager {
         }
     }
 
-    /// 既に制御実行状態 (system_status == 1) または起動トリガ送信済みのMDDへ生存維持用の目標値フレームを送出
+    /// 既に制御実行状態 (system_status == 1) または起動トリガ送信済みのMDDへ生存維持用の目標値フレーム(v2拡張ID)を送出
     fn send_keepalive_to_confirmed_mdds(&self) {
-        let frames: Vec<(u16, [u8; 8], String)> = {
+        let frames: Vec<(u32, [u8; 8], String)> = {
             let g = self.inner.lock().unwrap();
             let mut list = Vec::new();
             for m in &g.config.modules {
                 if m.module_type != "mdd" {
                     continue;
                 }
-                let Some(base_id) = parse_hex_id(&m.base_id) else {
+                let Some(nid) = parse_mdd_node_id(&m.base_id) else {
                     continue;
                 };
                 let confirmed = g.mdd_param_confirmed.get(&m.name).copied().unwrap_or(false);
@@ -1405,18 +1379,17 @@ impl ModuleManager {
                     .unwrap_or(false);
                 if confirmed || sent_trigger || status_one {
                     let targets = g.mdd_targets.get(&m.name).copied().unwrap_or([0.0; 4]);
-                    let mut payload = [0u8; 8];
-                    for (i, t) in targets.iter().enumerate() {
-                        let scaled = (t * 10.0).trunc();
-                        payload[i * 2..i * 2 + 2].copy_from_slice(&encode_int16_le(scaled));
-                    }
-                    list.push((base_id + 0x20, payload, resolve_module_channel(m).to_string()));
+                    let ch = resolve_module_channel(m).to_string();
+                    let p01 = encode_f32_le_pair(targets[0], targets[1]);
+                    let p23 = encode_f32_le_pair(targets[2], targets[3]);
+                    list.push((mdd_can_id(nid, MDD_MSG_TARGET, 0), p01, ch.clone()));
+                    list.push((mdd_can_id(nid, MDD_MSG_TARGET, 1), p23, ch));
                 }
             }
             list
         };
-        for (can_id, payload, ch) in frames {
-            (self.send_can_fn)(can_id, &payload, &ch, false);
+        for (ext_id, payload, ch) in frames {
+            self.send_mdd_ext(ext_id, &payload, &ch, false);
         }
     }
 
@@ -1437,7 +1410,7 @@ impl ModuleManager {
             let mut any_mdd = false;
             let mods = g.config.modules.clone();
             for m in &mods {
-                if m.module_type == "mdd" && parse_hex_id(&m.base_id).is_some() {
+                if m.module_type == "mdd" && parse_mdd_node_id(&m.base_id).is_some() {
                     any_mdd = true;
                     g.mdd_param_confirmed.insert(m.name.clone(), false);
                 }
@@ -2817,32 +2790,77 @@ mod tests {
     #[test]
     fn test_mdd_auto_send_blocked_during_emergency_stop() {
         let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_auto_estop.json");
-        let cfg = make_test_mdd_config(true, vec![("MDD1", "0x200", 5.0, 0)]);
+        let cfg = make_test_mdd_config(true, vec![("MDD1", "1", 5.0, 0)]);
         std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
 
-        let sent_frames: Arc<Mutex<Vec<(u16, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
-        let sent_clone = sent_frames.clone();
+        let sent_ext: Arc<Mutex<Vec<(u32, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_ext.clone();
         let (ws_tx, _) = broadcast::channel(32);
         let mm = ModuleManager::new(
             tmp_cfg.clone(),
-            Arc::new(move |id, data, _, _| {
-                sent_clone.lock().unwrap().push((id, data.to_vec()));
-            }),
+            Arc::new(|_, _, _, _| {}),
             ws_tx,
         );
+        mm.set_ext_can_ex_sender(Arc::new(move |id, data, _, _| {
+            sent_clone.lock().unwrap().push((id, data.to_vec()));
+        }));
 
         mm.emergency_stop_all();
-        sent_frames.lock().unwrap().clear();
+        sent_ext.lock().unwrap().clear();
 
         for _ in 0..5 {
             send_mdd_status(&mm, 1, 0);
         }
         std::thread::sleep(Duration::from_millis(120));
 
-        let captured = sent_frames.lock().unwrap().clone();
+        let captured = sent_ext.lock().unwrap().clone();
         let _ = std::fs::remove_file(&tmp_cfg);
 
-        assert!(!captured.iter().any(|(id, _)| *id == 0x200 || *id == 0x210), "非常停止中に自動送信が発火した: {:?}", captured);
+        assert!(
+            !captured.iter().any(|(id, _)| *id == mdd_can_id(1, MDD_MSG_PARAM_PI, 0)
+                || *id == mdd_can_id(1, MDD_MSG_MODE, 0)),
+            "非常停止中に自動送信が発火した: {:?}",
+            captured
+        );
+    }
+
+    #[test]
+    fn test_mdd_keepalive_uses_v2_extended_target_frames() {
+        let tmp_cfg = std::env::temp_dir().join("altair_test_mdd_keepalive_v2.json");
+        let cfg = make_test_mdd_config(false, vec![("MDD1", "1", 5.0, 0)]);
+        std::fs::write(&tmp_cfg, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        let sent_ext: Arc<Mutex<Vec<(u32, Vec<u8>, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_clone = sent_ext.clone();
+        let (ws_tx, _) = broadcast::channel(32);
+        let mm = ModuleManager::new(
+            tmp_cfg.clone(),
+            Arc::new(|_, _, _, _| {}),
+            ws_tx,
+        );
+        mm.set_ext_can_ex_sender(Arc::new(move |id, data, _, is_cfg| {
+            sent_clone.lock().unwrap().push((id, data.to_vec(), is_cfg));
+        }));
+
+        {
+            let mut g = mm.inner.lock().unwrap();
+            g.mdd_param_confirmed.insert("MDD1".to_string(), true);
+            g.mdd_targets.insert("MDD1".to_string(), [1.5, -2.5, 3.0, -4.0]);
+        }
+
+        mm.send_keepalive_to_confirmed_mdds();
+        let captured = sent_ext.lock().unwrap().clone();
+        let _ = std::fs::remove_file(&tmp_cfg);
+
+        assert_eq!(captured.len(), 2, "SUB=0,1の2フレームが送信されていない: {:?}", captured);
+        assert_eq!(captured[0].0, mdd_can_id(1, MDD_MSG_TARGET, 0));
+        assert!(!captured[0].2);
+        assert!((decode_f32_le(&captured[0].1[0..4]) - 1.5).abs() < 1e-5);
+        assert!((decode_f32_le(&captured[0].1[4..8]) - (-2.5)).abs() < 1e-5);
+        assert_eq!(captured[1].0, mdd_can_id(1, MDD_MSG_TARGET, 1));
+        assert!(!captured[1].2);
+        assert!((decode_f32_le(&captured[1].1[0..4]) - 3.0).abs() < 1e-5);
+        assert!((decode_f32_le(&captured[1].1[4..8]) - (-4.0)).abs() < 1e-5);
     }
 }
 

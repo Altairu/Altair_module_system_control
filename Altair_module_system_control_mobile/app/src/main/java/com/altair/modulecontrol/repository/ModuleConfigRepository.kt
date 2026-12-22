@@ -106,7 +106,7 @@ class ModuleConfigRepository(context: Context) {
                 ModuleEntry(
                     name = "MDD1",
                     type = "mdd",
-                    baseId = "0x200",
+                    baseId = "1",
                     description = "走行用4chモータドライバ",
                     parameters = MddParameters(
                         m1 = MotorParams(p = 10.0, i = 0.0, d = 0.0, diameter = 100.0, direction = 1, mode = 0),
