@@ -270,6 +270,7 @@ class GamepadState:
     STALE_TIMEOUT = 0.5
 
     def __init__(self):
+        self._lock = threading.RLock()
         self.axes = [0.0] * 8
         self.buttons = [False] * 16
         self.last_updated = 0.0
@@ -281,79 +282,88 @@ class GamepadState:
 
     def update(self, axes, buttons):
         """軸とボタンの最新状態を反映し、押下回数と長押し開始時刻を更新する"""
-        self.axes = [float(a) for a in axes]
-        new_buttons = [bool(b) for b in buttons]
-        now = time.monotonic()
-        for i, cur in enumerate(new_buttons):
-            prev = self._prev_buttons_for_count[i] if i < len(self._prev_buttons_for_count) else False
-            if cur and not prev:
-                self._press_counts[i] = self._press_counts.get(i, 0) + 1
-                self._button_pressed_at[i] = now
-            elif not cur:
-                self._button_pressed_at.pop(i, None)
-        self._prev_buttons_for_count = new_buttons
-        self.buttons = new_buttons
-        self.last_updated = now
+        with self._lock:
+            self.axes = [float(a) for a in axes]
+            new_buttons = [bool(b) for b in buttons]
+            now = time.monotonic()
+            for i, cur in enumerate(new_buttons):
+                prev = self._prev_buttons_for_count[i] if i < len(self._prev_buttons_for_count) else False
+                if cur and not prev:
+                    self._press_counts[i] = self._press_counts.get(i, 0) + 1
+                    self._button_pressed_at[i] = now
+                elif not cur:
+                    self._button_pressed_at.pop(i, None)
+            self._prev_buttons_for_count = new_buttons
+            self.buttons = new_buttons
+            self.last_updated = now
 
     def get_button(self, index):
         # コントローラー切断や通信途絶時に最後の押下状態が残り続けないようにする
-        if not self.is_connected(self.STALE_TIMEOUT):
+        with self._lock:
+            if not self.is_connected(self.STALE_TIMEOUT):
+                return False
+            buttons = self.buttons
+            if 0 <= index < len(buttons):
+                return bool(buttons[index])
             return False
-        buttons = self.buttons
-        if 0 <= index < len(buttons):
-            return bool(buttons[index])
-        return False
 
     def was_pressed(self, index, reader_id="default"):
-        current = self.get_button(index)
-        key = (reader_id, index)
-        previous = self._button_previous_by_reader.get(key)
-        self._button_previous_by_reader[key] = current
-        return previous is not None and current and not previous
+        with self._lock:
+            current = self.get_button(index)
+            key = (reader_id, index)
+            previous = self._button_previous_by_reader.get(key)
+            self._button_previous_by_reader[key] = current
+            return previous is not None and current and not previous
 
     def was_released(self, index, reader_id="default"):
-        current = self.get_button(index)
-        key = (reader_id, index)
-        previous = self._button_release_prev_by_reader.get(key)
-        self._button_release_prev_by_reader[key] = current
-        return previous is not None and (not current) and previous
+        with self._lock:
+            current = self.get_button(index)
+            key = (reader_id, index)
+            previous = self._button_release_prev_by_reader.get(key)
+            self._button_release_prev_by_reader[key] = current
+            return previous is not None and (not current) and previous
 
     def is_held(self, index, duration_sec: float) -> bool:
-        if not self.get_button(index):
-            return False
-        pressed_at = self._button_pressed_at.get(index)
-        if pressed_at is None:
-            return False
-        return (time.monotonic() - pressed_at) >= float(duration_sec)
+        with self._lock:
+            if not self.get_button(index):
+                return False
+            pressed_at = self._button_pressed_at.get(index)
+            if pressed_at is None:
+                return False
+            return (time.monotonic() - pressed_at) >= float(duration_sec)
 
     def is_combo(self, index_a, index_b) -> bool:
-        return self.get_button(index_a) and self.get_button(index_b)
+        with self._lock:
+            return self.get_button(index_a) and self.get_button(index_b)
 
     def get_press_count(self, index, modulo: int = 0) -> int:
-        cnt = self._press_counts.get(int(index), 0)
-        mod = int(modulo)
-        if mod > 0:
-            return cnt % mod
-        return cnt
+        with self._lock:
+            cnt = self._press_counts.get(int(index), 0)
+            mod = int(modulo)
+            if mod > 0:
+                return cnt % mod
+            return cnt
 
     def reset_press_count(self, index: int = -1, value: int = 0):
-        idx = int(index)
-        if idx < 0:
-            self._press_counts.clear()
-        else:
-            self._press_counts[idx] = int(value)
+        with self._lock:
+            idx = int(index)
+            if idx < 0:
+                self._press_counts.clear()
+            else:
+                self._press_counts[idx] = int(value)
 
     def get_toggle(self, index) -> bool:
         return self.get_press_count(index, 2) == 1
 
     def get_axis(self, index):
         # 途絶時に最後のスティック値が残るとロボットが走り続けるため 0.0 を返す
-        if not self.is_connected(self.STALE_TIMEOUT):
+        with self._lock:
+            if not self.is_connected(self.STALE_TIMEOUT):
+                return 0.0
+            axes = self.axes
+            if 0 <= index < len(axes):
+                return float(axes[index])
             return 0.0
-        axes = self.axes
-        if 0 <= index < len(axes):
-            return float(axes[index])
-        return 0.0
 
     def get_axis_curved(self, index, deadband: float = 0.1, exponent: float = 2.0, scale: float = 1.0) -> float:
         v = self.get_axis(index)
@@ -366,7 +376,8 @@ class GamepadState:
         return curved if v >= 0.0 else -curved
 
     def is_connected(self, timeout=1.0):
-        return (time.monotonic() - self.last_updated) < timeout
+        with self._lock:
+            return (time.monotonic() - self.last_updated) < timeout
 
 
 class MddClient:
