@@ -370,6 +370,7 @@ impl EthCanBridge {
             // 既に同一CAN ID・同一チャンネルの設定フレームがキューに残っている場合は古い重複分を除去して最新設定で置き換える
             guard.tx_queue.retain(|existing| {
                 !(existing.is_config_frame
+                    && !existing.is_extended
                     && existing.can_id == item.can_id
                     && existing.send_to_can1 == item.send_to_can1
                     && existing.send_to_can2 == item.send_to_can2)
@@ -382,6 +383,7 @@ impl EthCanBridge {
             // 周期制御フレームは同一CAN ID・同一チャンネルの未送信フレームがあれば最新値で上書きして遅延蓄積を防ぐ
             for existing in guard.tx_queue.iter_mut() {
                 if !existing.is_config_frame
+                    && !existing.is_extended
                     && existing.can_id == item.can_id
                     && existing.send_to_can1 == item.send_to_can1
                     && existing.send_to_can2 == item.send_to_can2
