@@ -1410,7 +1410,15 @@ impl ModuleManager {
             let mut any_mdd = false;
             let mods = g.config.modules.clone();
             for m in &mods {
-                if m.module_type == "mdd" && parse_mdd_node_id(&m.base_id).is_some() {
+                if m.module_type == "mdd" {
+                    if parse_mdd_node_id(&m.base_id).is_none() {
+                        g.is_sending_params = false;
+                        g.is_running = false;
+                        return Err(format!(
+                            "MDD '{}' の Node ID ('{}') が無効です。1〜254 (例: 1) を設定してください。",
+                            m.name, m.base_id
+                        ));
+                    }
                     any_mdd = true;
                     g.mdd_param_confirmed.insert(m.name.clone(), false);
                 }
