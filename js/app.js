@@ -5982,7 +5982,7 @@ _mdd_mod.set_targets(_target_speeds)
     if (Number.isFinite(parsed) && parsed > 0) {
       return parsed;
     }
-    return 1000;
+    return 200;
   }
 
   // フルPythonコードに組み立てるヘルパー
@@ -6314,10 +6314,10 @@ if __name__ == '__main__':
   const selBlocklyRate = document.getElementById("sel-blockly-rate");
   if (selBlocklyRate) {
     const savedRate = localStorage.getItem("altair_blockly_rate_hz");
-    if (savedRate === "100" || savedRate === "500" || savedRate === "1000") {
+    if (savedRate === "100" || savedRate === "200" || savedRate === "500" || savedRate === "1000") {
       selBlocklyRate.value = savedRate;
     } else {
-      selBlocklyRate.value = "1000";
+      selBlocklyRate.value = "200";
     }
     selBlocklyRate.addEventListener("change", () => {
       const rate = getBlocklyRateHz();
